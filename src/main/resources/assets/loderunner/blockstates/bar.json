@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=south": { "model": "loderunner:block/bar" },
+    "facing=west": { "model": "loderunner:block/bar", "y": 90 },
+    "facing=north": { "model": "loderunner:block/bar", "y": 180 },
+    "facing=east": { "model": "loderunner:block/bar", "y": 270 }
+  }
+}

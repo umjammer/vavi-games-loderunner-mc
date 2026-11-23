@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "vavi.games.loderunner.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "MobMixin"
+  ],
+  "client": [
+    "client.KeyboardInputMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

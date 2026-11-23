@@ -1,0 +1,12 @@
+{
+  "block.loderunner.frame": "Lode Runner Frame",
+  "block.loderunner.screen": "Lode Runner Screen",
+  "block.loderunner.brick": "Lode Runner Brick",
+  "block.loderunner.solid": "Lode Runner Block",
+  "block.loderunner.trap": "Lode Runner Trap",
+  "block.loderunner.ladder": "Lode Runner Ladder",
+  "block.loderunner.bar": "Lode Runner Bar",
+  "block.loderunner.gold": "Lode Runner Gold",
+  "block.loderunner.control_block": "Lode Runner Control Block",
+  "item.loderunner.controller": "Lode Runner Controller"
+}

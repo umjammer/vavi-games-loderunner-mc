@@ -1,0 +1,32 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "minecraft:block/gold_block",
+    "gold": "minecraft:block/gold_block"
+  },
+  "elements": [
+    {
+      "from": [ 2, 0, 4 ],
+      "to": [ 14, 5, 12 ],
+      "faces": {
+        "down":  { "uv": [ 2, 4, 14, 12 ], "texture": "#gold", "cullface": "down" },
+        "up":    { "uv": [ 2, 4, 14, 12 ], "texture": "#gold" },
+        "north": { "uv": [ 2, 11, 14, 16 ], "texture": "#gold" },
+        "south": { "uv": [ 2, 11, 14, 16 ], "texture": "#gold" },
+        "west":  { "uv": [ 4, 11, 12, 16 ], "texture": "#gold" },
+        "east":  { "uv": [ 4, 11, 12, 16 ], "texture": "#gold" }
+      }
+    },
+    {
+      "from": [ 4, 5, 5 ],
+      "to": [ 12, 9, 11 ],
+      "faces": {
+        "up":    { "uv": [ 4, 5, 12, 11 ], "texture": "#gold" },
+        "north": { "uv": [ 4, 7, 12, 11 ], "texture": "#gold" },
+        "south": { "uv": [ 4, 7, 12, 11 ], "texture": "#gold" },
+        "west":  { "uv": [ 5, 7, 11, 11 ], "texture": "#gold" },
+        "east":  { "uv": [ 5, 7, 11, 11 ], "texture": "#gold" }
+      }
+    }
+  ]
+}

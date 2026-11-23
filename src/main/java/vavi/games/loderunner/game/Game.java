@@ -1,0 +1,912 @@
+/*
+ * Copyright (c) 2026 by Naohide Sano, All rights reserved.
+ *
+ * Programmed by Naohide Sano
+ */
+
+package vavi.games.loderunner.game;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.UUID;
+
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.server.level.ServerBossEvent;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.BossEvent;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+import vavi.games.loderunner.ModContent;
+import vavi.games.loderunner.engine.Engine;
+import vavi.games.loderunner.engine.EngineListener;
+import vavi.games.loderunner.engine.Level;
+import vavi.games.loderunner.engine.Tile;
+import vavi.games.loderunner.net.ControlPayload;
+import vavi.games.loderunner.net.InputPayload;
+
+import static vavi.games.loderunner.LodeRunnerMod.LOGGER;
+import static vavi.games.loderunner.LodeRunnerMod.id;
+
+
+/**
+ * One board and its game. Runs on the server thread.
+ * <p>
+ * The engine owns the game state, minecraft is the view:
+ * board cells are real blocks, enemies are pillagers, the runner is a mannequin (remote mode)
+ * or the player itself (fpv mode).
+ *
+ * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
+ * @version 0.00 2026-11-23 nsano initial version <br>
+ */
+public final class Game implements EngineListener {
+
+    public enum State { IDLE, READY, PLAYING, DYING, CLEARING, GAME_OVER }
+
+    public static final String ENTITY_TAG = "loderunner";
+
+    private static final int START_MEN = 5;
+    private static final int MAX_MEN = 999;
+    private static final int TICK_MILLIS = 50;
+
+    private static final AttributeModifier FREEZE_SPEED = new AttributeModifier(id("freeze_speed"), -1, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
+    private static final AttributeModifier FREEZE_JUMP = new AttributeModifier(id("freeze_jump"), -1, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
+    private static final AttributeModifier NO_GRAVITY = new AttributeModifier(id("no_gravity"), -1, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
+    private static final AttributeModifier HALF_SIZE = new AttributeModifier(id("half_size"), -0.5, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
+
+    private final ServerLevel level;
+    private final BlockPos pos;
+    private final Direction facing;
+    private final GameSettings settings;
+
+    /** the geometry the board is currently built with, null if not built */
+    private BoardGeometry built;
+    private BoardGeometry geometry;
+
+    private State state = State.IDLE;
+    private int timer;
+
+    private List<Level> levels = List.of();
+    private int levelIndex;
+    private Engine engine;
+    private int seed;
+    private int frameAcc;
+
+    private long score;
+    private int men;
+
+    /** the player in control */
+    private UUID controller;
+    private boolean controlling;
+    private Vec3 returnPos;
+    private float returnYaw, returnPitch;
+
+    private final List<Mob> enemies = new ArrayList<>();
+    private LivingEntity runner;
+
+    /** what is shown in the level plane, Tile codes + 100 for "nothing yet" */
+    private byte[][] shown;
+
+    private final int breakerId;
+    private int lastDigX = -1, lastDigY = -1;
+
+    private int lastFacing = 3;
+
+    private final ServerBossEvent bossBar;
+
+    Game(ServerLevel level, BlockPos pos, Direction facing, GameSettings settings) {
+        this.level = level;
+        this.pos = pos.immutable();
+        this.facing = facing;
+        this.settings = settings;
+        this.geometry = new BoardGeometry(pos, facing, settings.width);
+        this.breakerId = -(Math.abs(pos.hashCode()) % 100000) - 1000;
+        this.bossBar = new ServerBossEvent(UUID.randomUUID(), Component.literal("LODE RUNNER"),
+                BossEvent.BossBarColor.YELLOW, BossEvent.BossBarOverlay.NOTCHED_10);
+    }
+
+    public ServerLevel level() { return level; }
+    public BlockPos pos() { return pos; }
+    public Direction facing() { return facing; }
+    public GameSettings settings() { return settings; }
+    public State state() { return state; }
+    public boolean isRunning() { return state != State.IDLE; }
+    public UUID controller() { return controller; }
+    /** for tests and debugging */
+    public Engine engine() { return engine; }
+
+    /** @return true if the pos is part of this board */
+    public boolean isBoard(BlockPos p) {
+        return built != null && built.contains(p);
+    }
+
+    public BoardGeometry geometry() {
+        return built != null ? built : geometry;
+    }
+
+    // ---- lifecycle
+
+    /** builds the board and shows the start level, no game yet */
+    public void preview() {
+        if (isRunning()) {
+            return;
+        }
+        levels = LevelPacks.load(settings.pack);
+        levelIndex = clampLevel(settings.startLevel - 1);
+        buildBoard();
+        loadLevel();
+        state = State.IDLE;
+        updateBossBar();
+    }
+
+    /** starts a new game, the player becomes the controller */
+    public void start(ServerPlayer player) {
+        if (isRunning()) {
+            stop();
+        }
+        // a player can control only one game
+        Game other = GameManager.get(level.getServer()).controlledBy(player);
+        if (other != null && other != this) {
+            other.stop();
+        }
+
+        levels = LevelPacks.load(settings.pack);
+        if (levels.isEmpty()) {
+            player.sendSystemMessage(Component.literal("[Lode Runner] no playable level in pack: " + settings.pack).withStyle(ChatFormatting.RED));
+            return;
+        }
+        levelIndex = clampLevel(settings.startLevel - 1);
+        score = 0;
+        men = START_MEN;
+        seed = 0;
+        controller = player.getUUID();
+        state = State.READY;
+
+        buildBoard();
+        loadLevel();
+
+        if (settings.mode == GameSettings.Mode.FPV) {
+            returnPos = player.position();
+            returnYaw = player.getYRot();
+            returnPitch = player.getXRot();
+            player.getAbilities().flying = false;
+            player.onUpdateAbilities();
+        }
+        updateBossBar();
+        bossBar.addPlayer(player);
+
+        String how = settings.mode == GameSettings.Mode.FPV
+                ? "move: W/S/A/D (along your view), climb: jump/sneak, dig: attack (front) / use (back)"
+                : "hold the controller: A/D move, W/S or jump/sneak climb, attack/use dig left/right";
+        player.sendSystemMessage(Component.literal("[Lode Runner] " + how).withStyle(ChatFormatting.GRAY));
+    }
+
+    /** stops the game, the board stays */
+    public void stop() {
+        releaseController();
+        state = State.IDLE;
+        bossBar.removeAllPlayers();
+        if (built != null) {
+            // back to the preview of the start level
+            loadLevel();
+        }
+    }
+
+    /** stops and removes everything */
+    public void destroy() {
+        releaseController();
+        state = State.IDLE;
+        bossBar.removeAllPlayers();
+        removeEntities();
+        clearBoard();
+    }
+
+    private int clampLevel(int i) {
+        return levels.isEmpty() ? 0 : Math.max(0, Math.min(levels.size() - 1, i));
+    }
+
+    // ---- board blocks
+
+    private void buildBoard() {
+        geometry = new BoardGeometry(pos, facing, settings.width);
+        if (built != null && built.width() != geometry.width()) {
+            clearBoard();
+        }
+        BoardGeometry g = geometry;
+        int w = g.width();
+        BlockState frame = ModContent.FRAME.defaultBlockState();
+        BlockState screen = ModContent.SCREEN.defaultBlockState();
+        for (int x = -1; x <= w; x++) {
+            for (int y = -1; y <= Level.HEIGHT; y++) {
+                set(g.pos(x, y, BoardGeometry.LAYER_BACKGROUND), frame);
+                set(g.pos(x, y, BoardGeometry.LAYER_SCREEN), screen);
+                if (x == -1 || x == w || y == -1 || y == Level.HEIGHT) {
+                    set(g.pos(x, y, BoardGeometry.LAYER_LEVEL), frame);
+                }
+            }
+        }
+        built = g;
+        shown = null;
+    }
+
+    private void clearBoard() {
+        if (built == null) {
+            return;
+        }
+        BoardGeometry g = built;
+        for (int x = -1; x <= g.width(); x++) {
+            for (int y = -1; y <= Level.HEIGHT; y++) {
+                for (int layer = 0; layer < 3; layer++) {
+                    BlockPos p = g.pos(x, y, layer);
+                    if (isBoardBlock(level.getBlockState(p))) {
+                        level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+                    }
+                }
+            }
+        }
+        level.destroyBlockProgress(breakerId, BlockPos.ZERO, -1);
+        built = null;
+        shown = null;
+    }
+
+    private static boolean isBoardBlock(BlockState s) {
+        Block b = s.getBlock();
+        return b == ModContent.FRAME || b == ModContent.SCREEN || b == ModContent.BRICK || b == ModContent.SOLID
+                || b == ModContent.TRAP || b == ModContent.LADDER || b == ModContent.BAR || b == ModContent.GOLD;
+    }
+
+    private void set(BlockPos p, BlockState s) {
+        level.setBlock(p, s, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
+    }
+
+    /** what the engine cell looks like */
+    private byte visible(int x, int y) {
+        byte f = engine.fg(x, y);
+        return switch (f) {
+            case Tile.BRICK -> engine.bg(x, y) == Tile.BRICK ? Tile.BRICK : Tile.SPACE;
+            case Tile.BLOCK, Tile.LADDER, Tile.BAR, Tile.TRAP, Tile.GOLD -> f;
+            default -> Tile.SPACE;
+        };
+    }
+
+    private BlockState stateOf(byte tile) {
+        return switch (tile) {
+            case Tile.BRICK -> ModContent.BRICK.defaultBlockState();
+            case Tile.BLOCK -> ModContent.SOLID.defaultBlockState();
+            case Tile.LADDER -> ModContent.LADDER.defaultBlockState().setValue(LadderBlock.FACING, facing);
+            case Tile.BAR -> ModContent.BAR.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, facing);
+            case Tile.TRAP -> ModContent.TRAP.defaultBlockState();
+            case Tile.GOLD -> ModContent.GOLD.defaultBlockState();
+            default -> Blocks.AIR.defaultBlockState();
+        };
+    }
+
+    private void syncBlocks() {
+        if (built == null || engine == null) {
+            return;
+        }
+        int w = built.width();
+        if (shown == null) {
+            shown = new byte[w][Level.HEIGHT];
+            for (byte[] column : shown) {
+                java.util.Arrays.fill(column, (byte) 100);
+            }
+        }
+        for (int x = 0; x < w; x++) {
+            for (int y = 0; y < Level.HEIGHT; y++) {
+                byte v = visible(x, y);
+                if (shown[x][y] != v) {
+                    set(built.pos(x, y, BoardGeometry.LAYER_LEVEL), stateOf(v));
+                    shown[x][y] = v;
+                }
+            }
+        }
+    }
+
+    // ---- level
+
+    private void loadLevel() {
+        if (levels.isEmpty()) {
+            levels = LevelPacks.load(settings.pack);
+            if (levels.isEmpty()) {
+                return;
+            }
+        }
+        levelIndex = clampLevel(levelIndex);
+        engine = new Engine(levels.get(levelIndex), geometry.width(), seed, settings.enemySpeed);
+        engine.setListener(this);
+        frameAcc = 0;
+        lastDigX = -1;
+        level.destroyBlockProgress(breakerId, BlockPos.ZERO, -1);
+        syncBlocks();
+        respawnEntities();
+        syncEntities();
+    }
+
+    private String levelName() {
+        return levels.isEmpty() ? "-" : levels.get(levelIndex).name();
+    }
+
+    // ---- entities
+
+    private void removeEntities() {
+        for (Mob m : enemies) {
+            if (m != null) {
+                m.discard();
+            }
+        }
+        enemies.clear();
+        if (runner != null) {
+            runner.discard();
+            runner = null;
+        }
+        // leftovers (e.g. after a server restart)
+        if (built != null || geometry != null) {
+            for (Entity e : level.getEntities((Entity) null, geometry().bounds().inflate(1), e -> e.entityTags().contains(ENTITY_TAG))) {
+                e.discard();
+            }
+        }
+    }
+
+    private void respawnEntities() {
+        removeEntities();
+        if (engine == null) {
+            return;
+        }
+        for (int i = 0; i < engine.enemyCount(); i++) {
+            enemies.add(createEnemy());
+        }
+        if (!(isRunning() && settings.mode == GameSettings.Mode.FPV)) {
+            runner = createRunner();
+        }
+    }
+
+    private void prepare(LivingEntity e) {
+        e.setNoGravity(true);
+        e.setSilent(true);
+        e.setPermanentlyInvulnerable(true);
+        e.addTag(ENTITY_TAG);
+        AttributeInstance scale = e.getAttribute(Attributes.SCALE);
+        if (scale != null) {
+            scale.setBaseValue(0.5);
+        }
+        Vec3 p = geometry().feet(1, 1);
+        e.snapTo(p.x, p.y, p.z, geometry().yawViewer(), 0);
+    }
+
+    private Mob createEnemy() {
+        Mob m = EntityTypes.PILLAGER.create(level, EntitySpawnReason.COMMAND);
+        if (m == null) {
+            return null;
+        }
+        prepare(m);
+        m.setNoAi(true);
+        m.setPersistenceRequired();
+        level.addFreshEntity(m);
+        return m;
+    }
+
+    private LivingEntity createRunner() {
+        LivingEntity r = EntityTypes.MANNEQUIN.create(level, EntitySpawnReason.COMMAND);
+        if (r == null) {
+            return null;
+        }
+        prepare(r);
+        r.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_PICKAXE));
+        level.addFreshEntity(r);
+        return r;
+    }
+
+    private float yawFor(int dir, float current) {
+        BoardGeometry g = geometry();
+        return switch (dir) {
+            case 2, 7 -> g.yawLeft();
+            case 3, 8 -> g.yawRight();
+            case 4, 5 -> g.yawViewer() + 180; // climbing, back to the viewer
+            default -> current;
+        };
+    }
+
+    private void place(Entity e, double px, double py, int dir) {
+        Vec3 p = geometry().feet(px, py);
+        float yaw = yawFor(dir, e.getYRot());
+        e.snapTo(p.x, p.y, p.z, yaw, 0);
+        e.setYHeadRot(yaw);
+        if (e instanceof LivingEntity l) {
+            l.setYBodyRot(yaw);
+        }
+        e.setDeltaMovement(Vec3.ZERO);
+        e.needsSync = true;
+    }
+
+    private void syncEntities() {
+        if (engine == null) {
+            return;
+        }
+        for (int i = 0; i < engine.enemyCount(); i++) {
+            Mob m = i < enemies.size() ? enemies.get(i) : null;
+            if (m == null || m.isRemoved()) {
+                m = createEnemy();
+                if (i < enemies.size()) {
+                    enemies.set(i, m);
+                } else {
+                    enemies.add(m);
+                }
+                if (m == null) {
+                    continue;
+                }
+            }
+            place(m, engine.enemyPosX(i), engine.enemyPosY(i), engine.enemyDir(i));
+            m.setInvisible(engine.isEnemyAppearing(i));
+            boolean gold = engine.isEnemyCarryingGold(i);
+            if (gold != !m.getMainHandItem().isEmpty()) {
+                m.setItemSlot(EquipmentSlot.MAINHAND, gold ? new ItemStack(Items.GOLD_INGOT) : ItemStack.EMPTY);
+            }
+        }
+
+        boolean fpv = isRunning() && settings.mode == GameSettings.Mode.FPV;
+        if (fpv) {
+            ServerPlayer p = controllerPlayer();
+            if (p != null) {
+                Vec3 v = geometry().feet(engine.runnerPosX(), engine.runnerPosY());
+                p.teleportTo(level, v.x, v.y, v.z, EnumSet.of(Relative.X_ROT, Relative.Y_ROT), 0, 0, false);
+                p.setDeltaMovement(Vec3.ZERO);
+                p.resetFallDistance();
+            }
+        } else {
+            if (runner == null || runner.isRemoved()) {
+                runner = createRunner();
+            }
+            if (runner != null) {
+                place(runner, engine.runnerPosX(), engine.runnerPosY(), engine.runnerDir());
+            }
+        }
+    }
+
+    // ---- controller
+
+    private ServerPlayer controllerPlayer() {
+        if (controller == null) {
+            return null;
+        }
+        ServerPlayer p = level.getServer().getPlayerList().getPlayer(controller);
+        return p != null && p.level() == level && p.isAlive() ? p : null;
+    }
+
+    private boolean shouldControl(ServerPlayer p) {
+        if (p == null || !isRunning()) {
+            return false;
+        }
+        return settings.mode == GameSettings.Mode.FPV || p.getMainHandItem().is(ModContent.CONTROLLER);
+    }
+
+    private void updateControl() {
+        ServerPlayer p = controllerPlayer();
+        boolean c = shouldControl(p);
+        if (c != controlling && p != null) {
+            controlling = c;
+            ServerPlayNetworking.send(p, new ControlPayload(c));
+            if (c) {
+                applyModifiers(p);
+            } else {
+                removeModifiers(p);
+            }
+        }
+    }
+
+    private void applyModifiers(ServerPlayer p) {
+        // walking is suppressed on the client (KeyboardInputMixin), a speed modifier would narrow the fov
+        if (settings.mode == GameSettings.Mode.FPV) {
+            addModifier(p, Attributes.GRAVITY, NO_GRAVITY);
+            addModifier(p, Attributes.SCALE, HALF_SIZE);
+        }
+    }
+
+    private static void addModifier(ServerPlayer p, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> a, AttributeModifier m) {
+        AttributeInstance i = p.getAttribute(a);
+        if (i != null) {
+            i.addOrUpdateTransientModifier(m);
+        }
+    }
+
+    public static void removeModifiers(ServerPlayer p) {
+        for (var a : List.of(Attributes.MOVEMENT_SPEED, Attributes.JUMP_STRENGTH, Attributes.GRAVITY, Attributes.SCALE)) {
+            AttributeInstance i = p.getAttribute(a);
+            if (i != null) {
+                i.removeModifier(FREEZE_SPEED.id());
+                i.removeModifier(FREEZE_JUMP.id());
+                i.removeModifier(NO_GRAVITY.id());
+                i.removeModifier(HALF_SIZE.id());
+            }
+        }
+    }
+
+    private void releaseController() {
+        ServerPlayer p = level.getServer().getPlayerList().getPlayer(controller != null ? controller : new UUID(0, 0));
+        if (p != null) {
+            if (controlling) {
+                ServerPlayNetworking.send(p, new ControlPayload(false));
+            }
+            removeModifiers(p);
+            if (settings.mode == GameSettings.Mode.FPV && returnPos != null && p.level() == level) {
+                p.teleportTo(level, returnPos.x, returnPos.y, returnPos.z, EnumSet.noneOf(Relative.class), returnYaw, returnPitch, false);
+            }
+        }
+        controlling = false;
+        controller = null;
+        returnPos = null;
+    }
+
+    /** @return true if the player is inside an fpv game (damage is ignored) */
+    public boolean isFpvPlayer(ServerPlayer p) {
+        return isRunning() && settings.mode == GameSettings.Mode.FPV && p.getUUID().equals(controller);
+    }
+
+    // ---- input
+
+    /** maps raw keys to the engine input */
+    private int[] mapInput(ServerPlayer p, InputPayload in) {
+        if (in == null || !controlling) {
+            return new int[] {0, 0, 0};
+        }
+        BoardGeometry g = geometry();
+        int h, v, dig;
+        v = (in.has(InputPayload.JUMP) ? 1 : 0) - (in.has(InputPayload.SNEAK) ? 1 : 0);
+        if (settings.mode == GameSettings.Mode.REMOTE) {
+            h = (in.has(InputPayload.RIGHT) ? 1 : 0) - (in.has(InputPayload.LEFT) ? 1 : 0);
+            if (v == 0) {
+                v = (in.has(InputPayload.FORWARD) ? 1 : 0) - (in.has(InputPayload.BACK) ? 1 : 0);
+            }
+            dig = (in.has(InputPayload.USE) ? 1 : 0) - (in.has(InputPayload.ATTACK) ? 1 : 0);
+        } else {
+            // camera relative
+            double yaw = Math.toRadians(p.getYRot());
+            double lookX = -Math.sin(yaw), lookZ = Math.cos(yaw);
+            double rightX = -Math.cos(yaw), rightZ = -Math.sin(yaw);
+            double f = (in.has(InputPayload.FORWARD) ? 1 : 0) - (in.has(InputPayload.BACK) ? 1 : 0);
+            double s = (in.has(InputPayload.RIGHT) ? 1 : 0) - (in.has(InputPayload.LEFT) ? 1 : 0);
+            double along = g.alongX(lookX * f + rightX * s, lookZ * f + rightZ * s);
+            h = along > 0.3 ? 1 : along < -0.3 ? -1 : 0;
+            double look = g.alongX(lookX, lookZ);
+            if (Math.abs(look) > 0.2) {
+                lastFacing = look > 0 ? 1 : -1;
+            }
+            int front = lastFacing;
+            dig = in.has(InputPayload.ATTACK) ? front : in.has(InputPayload.USE) ? -front : 0;
+        }
+        return new int[] {h, v, dig};
+    }
+
+    // ---- tick
+
+    /** the board blocks exist already (loaded from the save) */
+    void markBuilt() {
+        built = geometry;
+        needsPreview = true;
+    }
+
+    private boolean needsPreview;
+
+    void tick() {
+        if (built == null) {
+            return;
+        }
+        if (needsPreview) {
+            needsPreview = false;
+            preview();
+        }
+
+        if (isRunning()) {
+            ServerPlayer p = controllerPlayer();
+            if (p == null) {
+                LOGGER.info("controller left, stop: " + pos);
+                stop();
+                return;
+            }
+            updateControl();
+            if (level.getGameTime() % 20 == 0) {
+                updateBossBarPlayers();
+            }
+
+            InputPayload in = GameManager.get(level.getServer()).input(controller);
+            int[] input = mapInput(p, in);
+
+            switch (state) {
+            case READY -> {
+                if (input[0] != 0 || input[1] != 0 || input[2] != 0) {
+                    state = State.PLAYING;
+                } else if (level.getGameTime() % 10 == 0 && runner != null) {
+                    // blink
+                    runner.setInvisible(!runner.isInvisible());
+                }
+            }
+            case PLAYING -> {
+                if (runner != null) {
+                    runner.setInvisible(false);
+                }
+                frameAcc += TICK_MILLIS;
+                int frameMillis = Math.max(10, settings.frameMillis);
+                while (frameAcc >= frameMillis && state == State.PLAYING) {
+                    frameAcc -= frameMillis;
+                    engine.setInput(input[0], input[1], input[2]);
+                    Engine.Result r = engine.frame();
+                    if (r == Engine.Result.DIED) {
+                        died();
+                    } else if (r == Engine.Result.CLEARED) {
+                        cleared();
+                    }
+                }
+                if (runner != null && engine.isDigging() && level.getGameTime() % 4 == 0) {
+                    runner.swing(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
+                }
+            }
+            case DYING -> {
+                if (--timer <= 0) {
+                    if (men <= 0) {
+                        state = State.GAME_OVER;
+                        timer = 60;
+                        title(Component.literal("GAME OVER").withStyle(ChatFormatting.RED), Component.literal(String.format("SCORE %07d", score)));
+                    } else {
+                        seed = engine.seed();
+                        loadLevel();
+                        state = State.READY;
+                    }
+                }
+            }
+            case CLEARING -> {
+                if (timer > 0 && timer % 2 == 0 && timer > 16) {
+                    score += 100; // 2200 in total, like the original count up
+                    sound(geometry().feet(engine.runnerPosX(), engine.runnerPosY()), SoundEvents.NOTE_BLOCK_BIT.value(), 0.5f, 0.5f + (60 - timer) / 40f);
+                }
+                if (--timer <= 0) {
+                    seed = engine.seed();
+                    levelIndex = (levelIndex + 1) % levels.size();
+                    loadLevel();
+                    state = State.READY;
+                    title(Component.literal(String.format("LEVEL %03d", levelIndex + 1)), Component.literal(levelName()));
+                }
+            }
+            case GAME_OVER -> {
+                if (--timer <= 0) {
+                    stop();
+                    return;
+                }
+            }
+            default -> {}
+            }
+            updateBossBar();
+        }
+
+        syncBlocks();
+        syncEntities();
+    }
+
+    private void died() {
+        state = State.DYING;
+        timer = 40;
+        men--;
+        level.destroyBlockProgress(breakerId, BlockPos.ZERO, -1);
+        Vec3 v = geometry().feet(engine.runnerPosX(), engine.runnerPosY());
+        level.sendParticles(ParticleTypes.POOF, v.x, v.y + 0.3, v.z, 20, 0.2, 0.2, 0.2, 0.02);
+        sound(v, SoundEvents.PLAYER_HURT, 1, 1);
+    }
+
+    private void cleared() {
+        state = State.CLEARING;
+        timer = 60;
+        if (men < MAX_MEN) {
+            men++;
+        }
+        Vec3 v = geometry().feet(engine.runnerPosX(), engine.runnerPosY());
+        level.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, v.x, v.y + 0.5, v.z, 40, 0.3, 0.3, 0.3, 0.3);
+        sound(v, SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
+    }
+
+    // ---- status
+
+    private void updateBossBar() {
+        int total = 0;
+        if (engine != null) {
+            // gold left / initial gold is unknown after pickups, use the level data
+            Level l = levels.isEmpty() ? null : levels.get(levelIndex);
+            if (l != null) {
+                for (int x = 0; x < l.width(); x++) {
+                    for (int y = 0; y < Level.HEIGHT; y++) {
+                        if (l.get(x, y) == Tile.GOLD) {
+                            total++;
+                        }
+                    }
+                }
+            }
+        }
+        int left = engine != null ? Math.max(0, engine.goldLeft()) : 0;
+        bossBar.setName(Component.literal(String.format("LEVEL %03d   SCORE %07d   MEN %03d   GOLD %d", levelIndex + 1, score, men, left)));
+        bossBar.setProgress(total == 0 ? 1 : Math.max(0, Math.min(1, (total - left) / (float) total)));
+        bossBar.setColor(left <= 0 ? BossEvent.BossBarColor.GREEN : BossEvent.BossBarColor.YELLOW);
+    }
+
+    private void updateBossBarPlayers() {
+        var box = geometry().bounds().inflate(48);
+        for (ServerPlayer p : level.players()) {
+            boolean near = box.contains(p.position()) || p.getUUID().equals(controller);
+            if (near && !bossBar.getPlayers().contains(p)) {
+                bossBar.addPlayer(p);
+            } else if (!near && bossBar.getPlayers().contains(p)) {
+                bossBar.removePlayer(p);
+            }
+        }
+    }
+
+    private void title(Component title, Component subtitle) {
+        for (ServerPlayer p : bossBar.getPlayers()) {
+            p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket(5, 30, 10));
+            p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket(subtitle));
+            p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket(title));
+        }
+    }
+
+    private void sound(Vec3 v, SoundEvent s, float volume, float pitch) {
+        level.playSound(null, v.x, v.y, v.z, s, SoundSource.BLOCKS, volume, pitch);
+    }
+
+    private Vec3 cellCenter(int x, int y) {
+        return Vec3.atCenterOf(geometry().pos(x, y, BoardGeometry.LAYER_LEVEL));
+    }
+
+    // ---- engine events
+
+    @Override
+    public void score(int points) {
+        score += points;
+    }
+
+    @Override
+    public void goldCollected(int x, int y) {
+        Vec3 c = cellCenter(x, y);
+        level.sendParticles(ParticleTypes.WAX_ON, c.x, c.y - 0.2, c.z, 8, 0.25, 0.2, 0.25, 0.5);
+        sound(c, SoundEvents.EXPERIENCE_ORB_PICKUP, 1, 1);
+    }
+
+    @Override
+    public void digging(int x, int y, int count) {
+        level.destroyBlockProgress(breakerId, geometry().pos(x, y, BoardGeometry.LAYER_LEVEL), Math.min(9, count * 10 / 12));
+        lastDigX = x;
+        lastDigY = y;
+        if (count % 4 == 0) {
+            sound(cellCenter(x, y), SoundEvents.STONE_HIT, 0.5f, 1);
+        }
+    }
+
+    @Override
+    public void digCanceled(int x, int y) {
+        level.destroyBlockProgress(breakerId, geometry().pos(x, y, BoardGeometry.LAYER_LEVEL), -1);
+    }
+
+    @Override
+    public void dug(int x, int y) {
+        BlockPos p = geometry().pos(x, y, BoardGeometry.LAYER_LEVEL);
+        level.destroyBlockProgress(breakerId, p, -1);
+        level.levelEvent(null, 2001, p, Block.getId(ModContent.BRICK.defaultBlockState()));
+    }
+
+    @Override
+    public void holeClosing(int x, int y, int stage) {
+        Vec3 c = cellCenter(x, y);
+        level.sendParticles(ParticleTypes.SMOKE, c.x, c.y, c.z, 4 * stage, 0.3, 0.3, 0.3, 0.01);
+    }
+
+    @Override
+    public void holeClosed(int x, int y) {
+        sound(cellCenter(x, y), SoundEvents.STONE_PLACE, 1, 1);
+    }
+
+    @Override
+    public void enemyTrapped(int n) {
+        sound(geometry().feet(engine.enemyPosX(n), engine.enemyPosY(n)), SoundEvents.PILLAGER_HURT, 1, 1.2f);
+    }
+
+    @Override
+    public void enemyKilled(int n, int x, int y) {
+        Vec3 c = cellCenter(x, y);
+        level.sendParticles(ParticleTypes.POOF, c.x, c.y, c.z, 12, 0.3, 0.3, 0.3, 0.02);
+        sound(c, SoundEvents.PILLAGER_DEATH, 1, 1);
+    }
+
+    @Override
+    public void enemyReborn(int n) {
+        Vec3 v = geometry().feet(engine.enemyPosX(n), engine.enemyPosY(n));
+        level.sendParticles(ParticleTypes.WITCH, v.x, v.y + 0.3, v.z, 10, 0.2, 0.2, 0.2, 0.01);
+    }
+
+    @Override
+    public void enemyAppeared(int n) {
+        Vec3 v = geometry().feet(engine.enemyPosX(n), engine.enemyPosY(n));
+        level.sendParticles(ParticleTypes.POOF, v.x, v.y + 0.3, v.z, 8, 0.2, 0.2, 0.2, 0.01);
+        sound(v, SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.5f);
+    }
+
+    @Override
+    public void enemyTookGold(int n, int x, int y) {
+        sound(cellCenter(x, y), SoundEvents.ITEM_PICKUP, 0.5f, 0.8f);
+    }
+
+    @Override
+    public void goldDropped(int x, int y) {
+        sound(cellCenter(x, y), SoundEvents.ITEM_PICKUP, 0.5f, 1.2f);
+    }
+
+    @Override
+    public void escapeLaddersShown() {
+        sound(geometry().feet(engine.runnerPosX(), engine.runnerPosY()), SoundEvents.PLAYER_LEVELUP, 1, 1);
+        title(Component.empty(), Component.literal("ESCAPE!").withStyle(ChatFormatting.GREEN));
+    }
+
+    // ---- menu
+
+    private MutableComponent button(String label, String args, String hover, ChatFormatting color) {
+        String cmd = String.format("/loderunner %d %d %d %s", pos.getX(), pos.getY(), pos.getZ(), args);
+        return Component.literal("[" + label + "]").withStyle(s -> s.withColor(color)
+                .withClickEvent(new ClickEvent.RunCommand(cmd))
+                .withHoverEvent(new HoverEvent.ShowText(Component.literal(hover))));
+    }
+
+    public void showMenu(ServerPlayer p) {
+        var packs = LevelPacks.list();
+        int count = packs.getOrDefault(settings.pack, 0);
+        p.sendSystemMessage(Component.literal("── Lode Runner ── ").withStyle(ChatFormatting.GOLD)
+                .append(Component.literal(isRunning() ? "playing" : "idle").withStyle(ChatFormatting.GRAY)));
+        p.sendSystemMessage(Component.literal(String.format(" pack: %s (%d levels)  level: %d  size: %dx16  mode: %s  speed: %dms  enemy: %d",
+                settings.pack, count, settings.startLevel, settings.width, settings.mode.name().toLowerCase(), settings.frameMillis, settings.enemySpeed)));
+        p.sendSystemMessage(Component.literal(" ")
+                .append(button(isRunning() ? "Restart" : "Start", "start", "start a new game", ChatFormatting.GREEN)).append(" ")
+                .append(button("Stop", "stop", "stop the game", ChatFormatting.RED)).append("  size ")
+                .append(button("26", "size 26", "PC-8801/9801 size", settings.width == 26 ? ChatFormatting.YELLOW : ChatFormatting.AQUA)).append(" ")
+                .append(button("28", "size 28", "Apple II size", settings.width == 28 ? ChatFormatting.YELLOW : ChatFormatting.AQUA)).append("  mode ")
+                .append(button("FPV", "mode fpv", "be the runner yourself", settings.mode == GameSettings.Mode.FPV ? ChatFormatting.YELLOW : ChatFormatting.AQUA)).append(" ")
+                .append(button("Remote", "mode remote", "control the runner from outside with the controller", settings.mode == GameSettings.Mode.REMOTE ? ChatFormatting.YELLOW : ChatFormatting.AQUA)));
+        p.sendSystemMessage(Component.literal(" level ")
+                .append(button("-", "level " + Math.max(1, settings.startLevel - 1), "previous level", ChatFormatting.AQUA)).append(" ")
+                .append(button("+", "level " + Math.min(Math.max(1, count), settings.startLevel + 1), "next level", ChatFormatting.AQUA)).append("  pack ")
+                .append(button("Next", "pack " + LevelPacks.next(settings.pack), "next level pack, put *.txt / *.mpf in config/loderunner/", ChatFormatting.AQUA)).append("  speed ")
+                .append(button("-", "speed " + Math.min(100, settings.frameMillis + 5), "slower", ChatFormatting.AQUA)).append(" ")
+                .append(button("+", "speed " + Math.max(10, settings.frameMillis - 5), "faster", ChatFormatting.AQUA)).append("  enemy ")
+                .append(button("-", "enemy " + Math.max(0, settings.enemySpeed - 1), "slower enemies", ChatFormatting.AQUA)).append(" ")
+                .append(button("+", "enemy " + Math.min(6, settings.enemySpeed + 1), "faster enemies", ChatFormatting.AQUA)).append("  ")
+                .append(button("Remove", "remove", "remove the board", ChatFormatting.DARK_RED)));
+    }
+
+    /** called after a setting was changed */
+    public void settingsChanged() {
+        if (!isRunning()) {
+            preview();
+        }
+    }
+}

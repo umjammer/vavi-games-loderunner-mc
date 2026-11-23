@@ -1,0 +1,87 @@
+[![Fabric](https://img.shields.io/badge/Mod_Loader-Fabric-blue)](https://fabricmc.net/)
+[![Minecraft](https://img.shields.io/badge/Minecraft-26.3-green)](https://www.minecraft.net/)
+
+# vavi-games-loderunner-mc
+
+play lode runner in minecraft (fabric mod)
+
+the game engine is a headless port of [vavi-games-loderunner](../vavi-games-loderunner-slick2d)
+(the 1997 java port of the 8086 version), so the runner movement, digging and the enemy AI
+(`runner_search` / `search_dir`) behave like the original. minecraft is the view:
+
+| game        | minecraft                                               |
+|-------------|---------------------------------------------------------|
+| brick       | bricks (diggable, refills after a while)                |
+| block       | stone                                                   |
+| ladder      | ladder                                                  |
+| bar         | vines (never grow)                                      |
+| trap        | bricks you fall through                                 |
+| gold        | gold bar (gold block texture)                           |
+| runner      | mannequin with an iron pickaxe (remote) / you (fpv)     |
+| enemy       | pillager                                                |
+| status      | boss bar (level, score, men, gold)                      |
+
+the board has 3 planes: black background, the level, glass foreground.
+sizes: 26x16 (PC-8801/9801) or 28x16 (Apple II).
+all board blocks are unbreakable, the engine owns them.
+
+## usage
+
+ 1. get `Lode Runner Control Block` and `Lode Runner Controller` (creative tab: functional blocks)
+ 2. place the control block. **the board (≈30 x 18 blocks) is built right behind it and overwrites the terrain there**
+ 3. right click the control block → menu in the chat (clickable): start / stop / size / mode / level / pack / speed / remove
+    * sneak + right click starts immediately
+ 4. modes
+    * **remote**: stand in front of the board, hold the controller in the main hand
+      * A / D: left / right, W / S or jump / sneak: up / down, attack / use: dig left / right
+    * **fpv**: you become the runner (half size, inside the board)
+      * W / S / A / D: move along the direction you look, jump / sneak: up / down
+      * attack: dig the side you are looking at, use: dig the other side
+ 5. break the control block (or `[Remove]`) to remove the board
+
+### command
+
+```
+/loderunner packs
+/loderunner <x y z of the control block> menu|start|stop|remove
+/loderunner <x y z> size 26|28
+/loderunner <x y z> mode fpv|remote
+/loderunner <x y z> level <n>
+/loderunner <x y z> pack <name>
+/loderunner <x y z> speed <ms per frame, original: 40>
+/loderunner <x y z> enemy <0-6>
+```
+
+### levels
+
+ * built-in pack `basic`: 5 original levels
+ * your own packs: put files in `config/loderunner/`, the file name is the pack name
+   * `*.mpf` ... the vavi-games-loderunner binary format (e.g. `sano.mpf`)
+   * `*.txt` ... the common text format, 16 lines per level, `;` lines separate levels (and name them)
+     ```
+     ' ' space  '#' brick  '@' block  'H' ladder  '-' bar  'X' trap
+     'S' escape ladder  '$' gold  '0' enemy  '&' runner
+     ```
+ * a level narrower than the board is centered
+
+## development
+
+```
+./gradlew build                # build/libs/vavi-games-loderunner-mc-*.jar
+./gradlew runClient
+./gradlew runClientGameTest    # automated in-game test, screenshots in build/run/clientGameTest/screenshots
+```
+
+## TODO
+
+ * level editor (the original has one)
+ * demo mode / key recording
+ * save game progress
+ * multiplayer: other players as additional runners?
+ * a viewing platform in front of the board
+ * restore the terrain when the board is removed
+
+## references
+
+ * [vavi-games-loderunner-slick2d](../vavi-games-loderunner-slick2d)
+ * [vavi-test-mod](../vavi-test-mod) (fabric 26.3 setup)

@@ -1,0 +1,12 @@
+{
+  "block.loderunner.frame": "ロードランナーの枠",
+  "block.loderunner.screen": "ロードランナーのスクリーン",
+  "block.loderunner.brick": "ロードランナーのレンガ",
+  "block.loderunner.solid": "ロードランナーのブロック",
+  "block.loderunner.trap": "ロードランナーの落とし穴",
+  "block.loderunner.ladder": "ロードランナーのはしご",
+  "block.loderunner.bar": "ロードランナーのバー",
+  "block.loderunner.gold": "ロードランナーの金塊",
+  "block.loderunner.control_block": "ロードランナー制御ブロック",
+  "item.loderunner.controller": "ロードランナーのコントローラー"
+}
