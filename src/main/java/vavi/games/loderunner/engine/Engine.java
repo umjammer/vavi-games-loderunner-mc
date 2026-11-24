@@ -356,7 +356,11 @@ public final class Engine {
             if (runnerY < YB) {
                 b2 = getBG(runnerX, runnerY + 1);
                 if (b2 == 0) {
-                    if (fallCount != 0) {
+                    if (fallCount != 0 || enemyDroppingInto(runnerX, runnerY + 1) >= 0) {
+                        // an enemy dropping into the hole below works as a floor (as an enemy in a hole does)
+                        if (fallCount == 0 && runnerDir == 3) {
+                            fallCount = 4;
+                        }
                         manStatus = S_STOP;
                     } else {
                         manStatus = S_FALL;
@@ -532,7 +536,39 @@ public final class Engine {
         runnerDir = d;
     }
 
+    /**
+     * @return the enemy falling into the dug hole at (x, y), still partly above it, or -1
+     */
+    private int enemyDroppingInto(int x, int y) {
+        if (getFG(x, y) != Tile.BRICK || getBG(x, y) == Tile.BRICK) {
+            return -1;
+        }
+        byte above = getFG(x, y - 1);
+        for (int n = 0; n < enemyNum; n++) {
+            if (enemyClockB[n] != 0 || enemyX[n] != x || enemyClockG[n] > 0) {
+                continue;
+            }
+            if (enemyY[n] == y && enemyDir[n] == 6) {
+                return n;
+            }
+            // above the hole: falling, or just stepped over it and falls next
+            if (enemyY[n] == y - 1 && enemyClockY[n] >= 2 && enemyDir[n] != 4
+                    && above != Tile.LADDER && above != Tile.BAR) {
+                return n;
+            }
+        }
+        return -1;
+    }
+
+    /** the runner walks over the head of an enemy dropping into a hole, it does not touch him */
+    private boolean droppingUnderRunner(int n) {
+        return runnerClockY == 2 && enemyDroppingInto(enemyX[n], runnerY + 1) == n;
+    }
+
     private boolean touches(int n) {
+        if (droppingUnderRunner(n)) {
+            return false;
+        }
         int tx = Math.abs((enemyX[n] - runnerX) * 6 + enemyClockX[n] - runnerClockX);
         int ty = Math.abs((enemyY[n] - runnerY) * 5 + enemyClockY[n] - runnerClockY);
         return tx < 3 && ty < 3;
