@@ -153,6 +153,23 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
             context.waitTicks(5);
             boolean restored = context.computeOnClient(mc -> mc.player.getBbHeight() > 1.5f);
             check(restored, "player size not restored");
+
+            // creative: sneak + right click on the control block while holding a block starts the game
+            sp.getServer().runCommand("gamemode creative @a");
+            sp.getServer().runCommand("item replace entity @a weapon.mainhand with loderunner:control_block");
+            sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 180 25", control.getX() + 0.5, control.getY(), control.getZ() + 2.5)); // pitch 25: the eyes are lower on sneaking
+            context.waitTicks(5);
+            context.getInput().holdKey(o -> o.keyShift);
+            context.waitTicks(2);
+            context.getInput().pressKey(o -> o.keyUse);
+            context.waitTicks(5);
+            context.getInput().releaseKey(o -> o.keyShift);
+            context.waitTicks(5);
+            boolean started = sp.getServer().computeOnServer(server -> GameManager.get(server).get(server.overworld(), control).isRunning());
+            check(started, "creative: sneak + use did not start the game");
+            sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
+            context.waitTicks(5);
+
             System.err.println("[loderunner-test] ok");
         }
     }

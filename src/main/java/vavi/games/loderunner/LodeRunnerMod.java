@@ -23,11 +23,14 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import vavi.games.loderunner.block.ControlBlock;
 import vavi.games.loderunner.command.LodeRunnerCommand;
 import vavi.games.loderunner.game.Game;
 import vavi.games.loderunner.game.GameManager;
@@ -73,8 +76,14 @@ public class LodeRunnerMod implements ModInitializer {
                 !(level instanceof ServerLevel sl) || !GameManager.get(sl.getServer()).isProtected(level, pos));
         AttackBlockCallback.EVENT.register((player, level, hand, pos, direction) ->
                 isProtected(player, level, pos) ? InteractionResult.FAIL : InteractionResult.PASS);
-        UseBlockCallback.EVENT.register((player, level, hand, hit) ->
-                isProtected(player, level, hit.getBlockPos()) ? InteractionResult.FAIL : InteractionResult.PASS);
+        UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
+            BlockState state = level.getBlockState(hit.getBlockPos());
+            if (state.is(ModContent.CONTROL_BLOCK) && !player.isSpectator()) {
+                // whatever is in the hand, also on sneaking (vanilla would use the item, e.g. place a block in creative)
+                return hand == InteractionHand.MAIN_HAND ? ControlBlock.interact(state, level, hit.getBlockPos(), player) : InteractionResult.PASS;
+            }
+            return isProtected(player, level, hit.getBlockPos()) ? InteractionResult.FAIL : InteractionResult.PASS;
+        });
         AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) ->
                 entity.entityTags().contains(Game.ENTITY_TAG) ? InteractionResult.FAIL : InteractionResult.PASS);
         UseEntityCallback.EVENT.register((player, level, hand, entity, hit) ->

@@ -60,6 +60,15 @@ public class ControlBlock extends HorizontalDirectionalBlock {
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
+        return interact(state, level, pos, player);
+    }
+
+    /**
+     * right click: the menu, sneak + right click: start.
+     * called from a {@code UseBlockCallback} too, vanilla skips the block when sneaking with an item in the hand
+     * (always the case in creative mode, the placed control block stays in the hand).
+     */
+    public static InteractionResult interact(BlockState state, Level level, BlockPos pos, Player player) {
         if (level instanceof ServerLevel serverLevel && player instanceof ServerPlayer serverPlayer) {
             GameManager manager = GameManager.get(serverLevel.getServer());
             var game = manager.getOrCreate(serverLevel, pos, state.getValue(FACING));
