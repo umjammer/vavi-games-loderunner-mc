@@ -138,6 +138,17 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
                     net.minecraft.world.entity.EntityTypes.PILLAGER, e -> e.entityTags().contains(Game.ENTITY_TAG)).size());
             check(pillagers == 1, "pillagers on peaceful: " + pillagers);
 
+            // enemies are created on peaceful
+            sp.getServer().runOnServer(server -> {
+                Game g = GameManager.get(server).get(server.overworld(), control);
+                g.stop();
+                g.start(server.getPlayerList().getPlayers().get(0));
+            });
+            context.waitTicks(10);
+            long created = sp.getServer().computeOnServer(server -> server.overworld().getEntities(
+                    net.minecraft.world.entity.EntityTypes.PILLAGER, e -> e.entityTags().contains(Game.ENTITY_TAG)).size());
+            check(created == 1, "pillagers created on peaceful: " + created);
+
             sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
             context.waitTicks(5);
             boolean restored = context.computeOnClient(mc -> mc.player.getBbHeight() > 1.5f);

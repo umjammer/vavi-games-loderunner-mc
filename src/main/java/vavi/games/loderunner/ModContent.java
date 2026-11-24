@@ -52,7 +52,7 @@ public final class ModContent {
 
     /** 1st plane, background, and the board frame */
     public static final Block FRAME = new Block(board("frame").mapColor(MapColor.COLOR_BLACK).sound(SoundType.STONE));
-    /** 3rd plane, foreground */
+    /** 3rd plane, foreground: an invisible wall (empty model), still a solid block */
     public static final Block SCREEN = new TransparentBlock(board("screen").sound(SoundType.GLASS).noOcclusion()
             .isRedstoneConductor((s, l, p) -> false).isSuffocating((s, l, p) -> false).isViewBlocking((s, l, p, a) -> false));
     /** diggable */

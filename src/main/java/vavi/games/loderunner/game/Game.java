@@ -29,6 +29,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.BossEvent;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
@@ -402,8 +403,11 @@ public final class Game implements EngineListener {
         e.snapTo(p.x, p.y, p.z, geometry().yawViewer(), 0);
     }
 
+    /** skips {@code EntityType#canSpawn}, pillagers are not created on peaceful otherwise */
+    private static final EntitySpawnRequest IGNORE_CHECKS = new EntitySpawnRequest(EntitySpawnReason.COMMAND, true);
+
     private Mob createEnemy() {
-        Mob m = EntityTypes.PILLAGER.create(level, EntitySpawnReason.COMMAND);
+        Mob m = EntityTypes.PILLAGER.create(level, IGNORE_CHECKS);
         if (m == null) {
             return null;
         }
@@ -415,7 +419,7 @@ public final class Game implements EngineListener {
     }
 
     private LivingEntity createRunner() {
-        LivingEntity r = EntityTypes.MANNEQUIN.create(level, EntitySpawnReason.COMMAND);
+        LivingEntity r = EntityTypes.MANNEQUIN.create(level, IGNORE_CHECKS);
         if (r == null) {
             return null;
         }

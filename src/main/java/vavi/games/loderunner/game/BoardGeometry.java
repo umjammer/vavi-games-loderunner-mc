@@ -16,7 +16,7 @@ import vavi.games.loderunner.engine.Level;
 /**
  * Maps board cells to the world.
  * <pre>
- *   viewer → control block → (1 block gap) → screen (glass) → level plane → background
+ *   viewer → control block → (1 block gap) → screen (invisible) → level plane → background
  *            depth 0                          depth 2          depth 3       depth 4
  * </pre>
  * The board is centered on the control block, the frame bottom row is at the control block height.
