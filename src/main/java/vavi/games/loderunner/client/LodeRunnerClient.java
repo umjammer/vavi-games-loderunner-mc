@@ -13,6 +13,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.BlockColorRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.event.client.player.ClientPreAttackCallback;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -21,6 +23,9 @@ import vavi.games.loderunner.ModContent;
 import vavi.games.loderunner.net.ClientState;
 import vavi.games.loderunner.net.ControlPayload;
 import vavi.games.loderunner.net.InputPayload;
+import vavi.games.loderunner.net.MinimapPayload;
+
+import static vavi.games.loderunner.LodeRunnerMod.id;
 
 
 /**
@@ -35,6 +40,8 @@ public class LodeRunnerClient implements ClientModInitializer {
     /** vine like green */
     private static final int BAR_COLOR = 0xFF48B518;
 
+    private final Minimap minimap = new Minimap();
+
     private int lastKeys = -1;
     private int idle;
 
@@ -45,8 +52,17 @@ public class LodeRunnerClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(ControlPayload.TYPE, (payload, context) -> {
             ClientState.active = payload.active();
             lastKeys = -1;
+            if (!payload.active()) {
+                minimap.clear();
+            }
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ClientState.active = false);
+        ClientPlayNetworking.registerGlobalReceiver(MinimapPayload.TYPE, (payload, context) -> minimap.update(payload));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            ClientState.active = false;
+            minimap.clear();
+        });
+        // below the chat, so that the chat menu stays readable
+        HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, id("minimap"), minimap);
 
         ClientPreAttackCallback.EVENT.register((client, player, clickCount) -> ClientState.active);
 

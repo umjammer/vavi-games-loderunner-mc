@@ -36,6 +36,7 @@ import vavi.games.loderunner.game.Game;
 import vavi.games.loderunner.game.GameManager;
 import vavi.games.loderunner.net.ControlPayload;
 import vavi.games.loderunner.net.InputPayload;
+import vavi.games.loderunner.net.MinimapPayload;
 
 
 /**
@@ -60,6 +61,7 @@ public class LodeRunnerMod implements ModInitializer {
 
         PayloadTypeRegistry.serverboundPlay().register(InputPayload.TYPE, InputPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(ControlPayload.TYPE, ControlPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(MinimapPayload.TYPE, MinimapPayload.CODEC);
 
         ServerPlayNetworking.registerGlobalReceiver(InputPayload.TYPE, (payload, context) ->
                 GameManager.get(context.server()).setInput(context.player(), payload));

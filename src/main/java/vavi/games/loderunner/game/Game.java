@@ -54,6 +54,7 @@ import vavi.games.loderunner.engine.Level;
 import vavi.games.loderunner.engine.Tile;
 import vavi.games.loderunner.net.ControlPayload;
 import vavi.games.loderunner.net.InputPayload;
+import vavi.games.loderunner.net.MinimapPayload;
 
 import static vavi.games.loderunner.LodeRunnerMod.LOGGER;
 import static vavi.games.loderunner.LodeRunnerMod.id;
@@ -561,6 +562,9 @@ public final class Game implements EngineListener {
                 ServerPlayNetworking.send(p, new ControlPayload(false));
             }
             removeModifiers(p);
+            if (minimapTiles != null) {
+                ServerPlayNetworking.send(p, MinimapPayload.CLEAR);
+            }
             if (settings.mode == GameSettings.Mode.FPV && returnPos != null && p.level() == level) {
                 p.teleportTo(level, returnPos.x, returnPos.y, returnPos.z, EnumSet.noneOf(Relative.class), returnYaw, returnPitch, false);
             }
@@ -568,6 +572,7 @@ public final class Game implements EngineListener {
         controlling = false;
         controller = null;
         returnPos = null;
+        minimapTiles = null;
         if (built != null) {
             evictStrayPlayers();
         }
@@ -735,9 +740,48 @@ public final class Game implements EngineListener {
 
         syncBlocks();
         syncEntities();
+        sendMinimap();
         if (level.getGameTime() % 10 == 0) {
             evictStrayPlayers();
         }
+    }
+
+    // ---- fpv mini map
+
+    /** the tiles last sent to the fpv player, null: send them again */
+    private byte[] minimapTiles;
+
+    private void sendMinimap() {
+        if (!(isRunning() && settings.mode == GameSettings.Mode.FPV) || built == null || engine == null) {
+            return;
+        }
+        ServerPlayer p = controllerPlayer();
+        if (p == null) {
+            return;
+        }
+        int w = built.width();
+        byte[] tiles = new byte[w * Level.HEIGHT];
+        for (int x = 0; x < w; x++) {
+            for (int y = 0; y < Level.HEIGHT; y++) {
+                tiles[x * Level.HEIGHT + y] = visible(x, y);
+            }
+        }
+        boolean changed = !java.util.Arrays.equals(tiles, minimapTiles);
+        if (changed) {
+            minimapTiles = tiles;
+        }
+        int n = engine.enemyCount();
+        float[] enemies = new float[n * 2];
+        byte[] flags = new byte[n];
+        for (int i = 0; i < n; i++) {
+            enemies[i * 2] = (float) engine.enemyPosX(i);
+            enemies[i * 2 + 1] = (float) engine.enemyPosY(i);
+            flags[i] = (byte) ((engine.isEnemyCarryingGold(i) ? MinimapPayload.CARRYING_GOLD : 0)
+                    | (engine.isEnemyTrapped(i) ? MinimapPayload.TRAPPED : 0)
+                    | (engine.isEnemyAppearing(i) ? MinimapPayload.APPEARING : 0));
+        }
+        float[] runner = {(float) engine.runnerPosX(), (float) engine.runnerPosY()};
+        ServerPlayNetworking.send(p, new MinimapPayload(w, changed ? tiles : new byte[0], runner, enemies, flags));
     }
 
     private void died() {
