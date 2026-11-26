@@ -45,6 +45,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import vavi.games.loderunner.ModContent;
 import vavi.games.loderunner.engine.Engine;
@@ -567,6 +568,29 @@ public final class Game implements EngineListener {
         controlling = false;
         controller = null;
         returnPos = null;
+        if (built != null) {
+            evictStrayPlayers();
+        }
+    }
+
+    /**
+     * moves players out of the board who are not the runner of an fpv game, e.g. left in it after the mode changed
+     * to remote or after an fpv game ended without returning them. in adventure mode they could not escape.
+     * they are put in front of the control block.
+     */
+    public void evictStrayPlayers() {
+        AABB bounds = geometry().bounds();
+        for (ServerPlayer p : List.copyOf(level.players())) {
+            if (p.isSpectator() || isFpvPlayer(p) || !bounds.contains(p.position())) {
+                continue;
+            }
+            removeModifiers(p);
+            Vec3 v = geometry().viewerSpot();
+            p.teleportTo(level, v.x, v.y, v.z, EnumSet.noneOf(Relative.class), geometry().yawViewer() + 180, 0, false);
+            p.setDeltaMovement(Vec3.ZERO);
+            p.resetFallDistance();
+            LOGGER.debug("evicted {} from the board: {}", p.getName().getString(), pos);
+        }
     }
 
     /** @return true if the player is inside an fpv game (damage is ignored) */
@@ -711,6 +735,9 @@ public final class Game implements EngineListener {
 
         syncBlocks();
         syncEntities();
+        if (level.getGameTime() % 10 == 0) {
+            evictStrayPlayers();
+        }
     }
 
     private void died() {
@@ -911,6 +938,7 @@ public final class Game implements EngineListener {
     public void settingsChanged() {
         if (!isRunning()) {
             preview();
+            evictStrayPlayers();
         }
     }
 }

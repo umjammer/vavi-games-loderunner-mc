@@ -88,3 +88,15 @@ publishing {
 	}
 }
 
+
+// static solvability check of level packs (enemies are ignored)
+//   ./gradlew checkLevels                         # built-in packs
+//   ./gradlew checkLevels -Plevels=foo.txt,bar.mpf
+tasks.register('checkLevels', JavaExec) {
+	group = 'verification'
+	description = 'checks that every gold can be taken and the level can be finished'
+	classpath = sourceSets.main.runtimeClasspath
+	mainClass = 'vavi.games.loderunner.engine.LevelChecker'
+	args((project.findProperty('levels') ?: 'basic').toString().split(','))
+}
+check.dependsOn checkLevels

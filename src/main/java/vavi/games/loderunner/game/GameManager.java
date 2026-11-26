@@ -198,11 +198,8 @@ public final class GameManager {
     public void joined(ServerPlayer player) {
         Game.removeModifiers(player);
         for (Game g : games.values()) {
-            if (g.level() == player.level() && g.geometry().bounds().contains(player.position()) && controlledBy(player) == null) {
-                net.minecraft.world.phys.Vec3 v = g.geometry().viewerSpot();
-                player.teleportTo(g.level(), v.x, v.y, v.z, java.util.EnumSet.noneOf(net.minecraft.world.entity.Relative.class),
-                        g.geometry().yawViewer() + 180, 0, false);
-                break;
+            if (g.level() == player.level()) {
+                g.evictStrayPlayers();
             }
         }
     }

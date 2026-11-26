@@ -77,6 +77,8 @@ all board blocks are unbreakable, the engine owns them.
 ./gradlew build                # build/libs/vavi-games-loderunner-mc-*.jar
 ./gradlew runClient
 ./gradlew runClientGameTest    # automated in-game test, screenshots in build/run/clientGameTest/screenshots
+./gradlew checkLevels          # static solvability check of the built-in levels (also run by `check`)
+./gradlew checkLevels -Plevels=config/loderunner/foo.txt,bar.mpf   # your own packs
 ```
 
 ## TODO
