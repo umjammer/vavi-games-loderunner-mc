@@ -6,6 +6,8 @@
 
 package vavi.games.loderunner.command;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.BiConsumer;
 
@@ -15,16 +17,20 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import vavi.games.loderunner.ModContent;
 import vavi.games.loderunner.game.Game;
 import vavi.games.loderunner.game.GameManager;
@@ -36,7 +42,9 @@ import vavi.games.loderunner.game.LevelPacks;
  * {@code /loderunner} command, also used by the clickable chat menu.
  * <pre>
  * /loderunner packs
+ * /loderunner list
  * /loderunner &lt;control block pos&gt; menu|start|stop|remove
+ * /loderunner nearest menu|start|stop|remove|size|mode|...  (the nearest board instead of a pos)
  * /loderunner &lt;control block pos&gt; size 26|28
  * /loderunner &lt;control block pos&gt; mode fpv|remote
  * /loderunner &lt;control block pos&gt; level &lt;n&gt;
@@ -52,6 +60,11 @@ public final class LodeRunnerCommand {
 
     private LodeRunnerCommand() {}
 
+    /** resolves the target board of a command */
+    private interface Target {
+        Game resolve(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException;
+    }
+
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("loderunner")
                 .then(Commands.literal("packs").executes(ctx -> {
@@ -60,44 +73,76 @@ public final class LodeRunnerCommand {
                     ctx.getSource().sendSuccess(() -> Component.literal("user packs: " + LevelPacks.userDir()), false);
                     return 1;
                 }))
-                .then(Commands.argument("pos", BlockPosArgument.blockPos())
-                        .then(action("menu", (g, p) -> g.showMenu(p)))
-                        .then(action("start", (g, p) -> g.start(p)))
-                        .then(action("stop", (g, p) -> g.stop()))
-                        .then(action("remove", (g, p) -> {
-                            GameManager.get(g.level().getServer()).remove(g.level(), g.pos());
-                            p.sendSystemMessage(Component.literal("[Lode Runner] board removed"));
-                        }))
-                        .then(Commands.literal("size").then(Commands.argument("width", IntegerArgumentType.integer(26, 28))
-                                .suggests((c, b) -> SharedSuggestionProvider.suggest(new String[] {"26", "28"}, b))
-                                .executes(ctx -> setting(ctx, s -> {
-                                    int w = IntegerArgumentType.getInteger(ctx, "width");
-                                    s.width = w >= 27 ? GameSettings.WIDTH_APPLE2 : GameSettings.WIDTH_PC88;
-                                }))))
-                        .then(Commands.literal("mode").then(Commands.argument("mode", StringArgumentType.word())
-                                .suggests((c, b) -> SharedSuggestionProvider.suggest(new String[] {"fpv", "remote"}, b))
-                                .executes(ctx -> setting(ctx, s -> s.mode = GameSettings.Mode.valueOf(
-                                        StringArgumentType.getString(ctx, "mode").toUpperCase(Locale.ROOT).equals("FPV") ? "FPV" : "REMOTE")))))
-                        .then(Commands.literal("level").then(Commands.argument("level", IntegerArgumentType.integer(1, 999))
-                                .executes(ctx -> setting(ctx, s -> s.startLevel = IntegerArgumentType.getInteger(ctx, "level")))))
-                        .then(Commands.literal("pack").then(Commands.argument("pack", StringArgumentType.string())
-                                .suggests((c, b) -> SharedSuggestionProvider.suggest(LevelPacks.list().keySet(), b))
-                                .executes(ctx -> setting(ctx, s -> {
-                                    s.pack = StringArgumentType.getString(ctx, "pack");
-                                    s.startLevel = 1;
-                                }))))
-                        .then(Commands.literal("speed").then(Commands.argument("ms", IntegerArgumentType.integer(10, 200))
-                                .executes(ctx -> setting(ctx, s -> s.frameMillis = IntegerArgumentType.getInteger(ctx, "ms")))))
-                        .then(Commands.literal("enemy").then(Commands.argument("speed", IntegerArgumentType.integer(0, 6))
-                                .executes(ctx -> setting(ctx, s -> s.enemySpeed = IntegerArgumentType.getInteger(ctx, "speed")))))));
+                .then(Commands.literal("list").executes(LodeRunnerCommand::list))
+                .then(subcommands(Commands.literal("nearest"), LodeRunnerCommand::nearest))
+                .then(subcommands(Commands.argument("pos", BlockPosArgument.blockPos()), LodeRunnerCommand::game)));
     }
 
-    private static ArgumentBuilder<CommandSourceStack, ?> action(String name, BiConsumer<Game, ServerPlayer> action) {
+    private static ArgumentBuilder<CommandSourceStack, ?> subcommands(ArgumentBuilder<CommandSourceStack, ?> parent, Target t) {
+        return parent
+                .then(action("menu", t, (g, p) -> g.showMenu(p)))
+                .then(action("start", t, (g, p) -> g.start(p)))
+                .then(action("stop", t, (g, p) -> g.stop()))
+                .then(action("remove", t, (g, p) -> {
+                    GameManager.get(g.level().getServer()).remove(g.level(), g.pos());
+                    p.sendSystemMessage(Component.literal("[Lode Runner] board removed"));
+                }))
+                .then(Commands.literal("size").then(Commands.argument("width", IntegerArgumentType.integer(26, 28))
+                        .suggests((c, b) -> SharedSuggestionProvider.suggest(new String[] {"26", "28"}, b))
+                        .executes(ctx -> setting(ctx, t, s -> {
+                            int w = IntegerArgumentType.getInteger(ctx, "width");
+                            s.width = w >= 27 ? GameSettings.WIDTH_APPLE2 : GameSettings.WIDTH_PC88;
+                        }))))
+                .then(Commands.literal("mode").then(Commands.argument("mode", StringArgumentType.word())
+                        .suggests((c, b) -> SharedSuggestionProvider.suggest(new String[] {"fpv", "remote"}, b))
+                        .executes(ctx -> setting(ctx, t, s -> s.mode = GameSettings.Mode.valueOf(
+                                StringArgumentType.getString(ctx, "mode").toUpperCase(Locale.ROOT).equals("FPV") ? "FPV" : "REMOTE")))))
+                .then(Commands.literal("level").then(Commands.argument("level", IntegerArgumentType.integer(1, 999))
+                        .executes(ctx -> setting(ctx, t, s -> s.startLevel = IntegerArgumentType.getInteger(ctx, "level")))))
+                .then(Commands.literal("pack").then(Commands.argument("pack", StringArgumentType.string())
+                        .suggests((c, b) -> SharedSuggestionProvider.suggest(LevelPacks.list().keySet(), b))
+                        .executes(ctx -> setting(ctx, t, s -> {
+                            s.pack = StringArgumentType.getString(ctx, "pack");
+                            s.startLevel = 1;
+                        }))))
+                .then(Commands.literal("speed").then(Commands.argument("ms", IntegerArgumentType.integer(10, 200))
+                        .executes(ctx -> setting(ctx, t, s -> s.frameMillis = IntegerArgumentType.getInteger(ctx, "ms")))))
+                .then(Commands.literal("enemy").then(Commands.argument("speed", IntegerArgumentType.integer(0, 6))
+                        .executes(ctx -> setting(ctx, t, s -> s.enemySpeed = IntegerArgumentType.getInteger(ctx, "speed")))));
+    }
+
+    /** lists the boards of the current dimension, nearest first, with clickable menu links */
+    private static int list(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack src = ctx.getSource();
+        Vec3 here = src.getPosition();
+        List<Game> games = GameManager.get(src.getServer()).all().stream()
+                .filter(g -> g.level() == src.getLevel())
+                .sorted(Comparator.comparingDouble(g -> g.geometry().bounds().getCenter().distanceToSqr(here)))
+                .toList();
+        if (games.isEmpty()) {
+            src.sendFailure(Component.literal("no lode runner board in this dimension"));
+            return 0;
+        }
+        for (Game g : games) {
+            BlockPos pos = g.pos();
+            String cmd = String.format("/loderunner %d %d %d menu", pos.getX(), pos.getY(), pos.getZ());
+            int distance = (int) Math.sqrt(g.geometry().bounds().getCenter().distanceToSqr(here));
+            src.sendSuccess(() -> Component.literal(String.format("%d %d %d", pos.getX(), pos.getY(), pos.getZ()))
+                    .withStyle(s -> s.withColor(ChatFormatting.AQUA)
+                            .withClickEvent(new ClickEvent.RunCommand(cmd))
+                            .withHoverEvent(new HoverEvent.ShowText(Component.literal("show the menu"))))
+                    .append(Component.literal(String.format("  %dm  %s%s", distance, g.settings().pack,
+                            g.isRunning() ? "  playing" : "")).withStyle(ChatFormatting.GRAY)), false);
+        }
+        return games.size();
+    }
+
+    private static ArgumentBuilder<CommandSourceStack, ?> action(String name, Target t, BiConsumer<Game, ServerPlayer> action) {
         return Commands.literal(name).executes(ctx -> {
-            Game g = game(ctx);
+            Game g = t.resolve(ctx);
             ServerPlayer p = ctx.getSource().getPlayerOrException();
             if (g == null) {
-                ctx.getSource().sendFailure(Component.literal("no lode runner control block there"));
+                ctx.getSource().sendFailure(Component.literal("no lode runner board there"));
                 return 0;
             }
             action.accept(g, p);
@@ -109,10 +154,10 @@ public final class LodeRunnerCommand {
         void apply(GameSettings s) throws CommandSyntaxException;
     }
 
-    private static int setting(CommandContext<CommandSourceStack> ctx, SettingChange change) throws CommandSyntaxException {
-        Game g = game(ctx);
+    private static int setting(CommandContext<CommandSourceStack> ctx, Target t, SettingChange change) throws CommandSyntaxException {
+        Game g = t.resolve(ctx);
         if (g == null) {
-            ctx.getSource().sendFailure(Component.literal("no lode runner control block there"));
+            ctx.getSource().sendFailure(Component.literal("no lode runner board there"));
             return 0;
         }
         if (g.isRunning()) {
@@ -127,6 +172,12 @@ public final class LodeRunnerCommand {
             g.showMenu(p);
         }
         return 1;
+    }
+
+    /** the nearest board in the dimension of the command source */
+    private static Game nearest(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack src = ctx.getSource();
+        return GameManager.get(src.getServer()).nearest(src.getLevel(), src.getPosition(), Double.MAX_VALUE / 4);
     }
 
     private static Game game(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {

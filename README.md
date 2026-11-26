@@ -1,7 +1,12 @@
 [![Fabric](https://img.shields.io/badge/Mod_Loader-Fabric-blue)](https://fabricmc.net/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-26.3-green)](https://www.minecraft.net/)
+[![Java CI](https://github.com/umjammer/vavi-games-loderunner-mc/actions/workflows/build.yml/badge.svg)](https://github.com/umjammer/vavi-games-loderunner-mc/actions/workflows/build.yml)
+[![GitHub Release Assets](https://github.com/umjammer/vavi-games-loderunner-mc/actions/workflows/publish.yml/badge.svg)](https://github.com/umjammer/vavi-games-loderunner-mc/actions/workflows/publish.yml)
+![Java](https://img.shields.io/badge/Java-25-b07219)
 
 # vavi-games-loderunner-mc
+
+<img alt="logo" src="src/gametest/resources/loderunner_mc.png" width="256" />
 
 play lode runner in minecraft (fabric mod)
 
@@ -50,6 +55,8 @@ all board blocks are unbreakable, the engine owns them.
 /loderunner <x y z> pack <name>
 /loderunner <x y z> speed <ms per frame, original: 40>
 /loderunner <x y z> enemy <0-6>
+/loderunner list                # boards in this dimension, nearest first, click one for its menu
+/loderunner nearest <...>       # the nearest board instead of <x y z>, e.g. /loderunner nearest start
 ```
 
 ### levels
@@ -83,5 +90,9 @@ all board blocks are unbreakable, the engine owns them.
 
 ## references
 
- * [vavi-games-loderunner-slick2d](../vavi-games-loderunner-slick2d)
- * [vavi-test-mod](../vavi-test-mod) (fabric 26.3 setup)
+ * [vavi-games-loderunner-slick2d](https://bitbucket.org/umjammer/vavi-games-loderunner-slick2d) 🔐
+ * [vavi-test-mod](https://gitlab.com/umjammer/vavi-test-mod) 🔐 (fabric 26.3 setup)
+
+---
+
+<sub>image prompted by @umjammer, drawn by nano banana</sub>

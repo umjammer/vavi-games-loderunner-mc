@@ -105,6 +105,11 @@ public final class GameManager {
         return game;
     }
 
+    /** @return all boards in creation order */
+    public List<Game> all() {
+        return new ArrayList<>(games.values());
+    }
+
     public Game get(ServerLevel level, BlockPos pos) {
         return games.get(new Key(level.dimension(), pos));
     }
@@ -127,13 +132,18 @@ public final class GameManager {
     }
 
     public Game nearest(ServerPlayer player, double range) {
+        return nearest(player.level(), player.position(), range);
+    }
+
+    /** @return the nearest board in the level within the range, null if none */
+    public Game nearest(net.minecraft.world.level.Level level, net.minecraft.world.phys.Vec3 position, double range) {
         Game best = null;
         double bestD = range * range;
         for (Game g : games.values()) {
-            if (g.level() != player.level()) {
+            if (g.level() != level) {
                 continue;
             }
-            double d = g.geometry().bounds().getCenter().distanceToSqr(player.position());
+            double d = g.geometry().bounds().getCenter().distanceToSqr(position);
             if (d < bestD) {
                 bestD = d;
                 best = g;
