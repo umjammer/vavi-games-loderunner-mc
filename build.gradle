@@ -88,6 +88,9 @@ publishing {
 	}
 }
 
+assemble {
+    version += "-${project.minecraft_version}-release"
+}
 
 // static solvability check of level packs (enemies are ignored)
 //   ./gradlew checkLevels                         # built-in packs
