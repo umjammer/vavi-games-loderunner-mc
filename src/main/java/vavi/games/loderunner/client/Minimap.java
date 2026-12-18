@@ -7,7 +7,6 @@
 package vavi.games.loderunner.client;
 
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import vavi.games.loderunner.engine.Level;
 import vavi.games.loderunner.engine.Tile;
@@ -58,7 +57,7 @@ public final class Minimap implements HudElement {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, DeltaTracker deltaTracker) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
         MinimapPayload p = last;
         if (p == null || width == 0) {
             return;

@@ -12,16 +12,18 @@ import java.util.Locale;
 import java.util.function.BiConsumer;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
+import net.minecraft.commands.suggestions.SuggestLiteralString;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -87,28 +89,28 @@ public final class LodeRunnerCommand {
                     GameManager.get(g.level().getServer()).remove(g.level(), g.pos());
                     p.sendSystemMessage(Component.literal("[Lode Runner] board removed"));
                 }))
-                .then(Commands.literal("size").then(Commands.argument("width", IntegerArgumentType.integer(26, 28))
-                        .suggests((c, b) -> SharedSuggestionProvider.suggest(new String[] {"26", "28"}, b))
+                .then(Commands.literal("size").then(Commands.argument("width", IntegerArgument.integer(26, 28))
+                        .suggests(SuggestLiteralString.suggestLiteral("26", "28"))
                         .executes(ctx -> setting(ctx, t, s -> {
-                            int w = IntegerArgumentType.getInteger(ctx, "width");
+                            int w = IntegerArgument.getInteger(ctx, "width");
                             s.width = w >= 27 ? GameSettings.WIDTH_APPLE2 : GameSettings.WIDTH_PC88;
                         }))))
-                .then(Commands.literal("mode").then(Commands.argument("mode", StringArgumentType.word())
-                        .suggests((c, b) -> SharedSuggestionProvider.suggest(new String[] {"fpv", "remote"}, b))
+                .then(Commands.literal("mode").then(Commands.argument("mode", StringArgument.word())
+                        .suggests(SuggestLiteralString.suggestLiteral("fpv", "remote"))
                         .executes(ctx -> setting(ctx, t, s -> s.mode = GameSettings.Mode.valueOf(
-                                StringArgumentType.getString(ctx, "mode").toUpperCase(Locale.ROOT).equals("FPV") ? "FPV" : "REMOTE")))))
-                .then(Commands.literal("level").then(Commands.argument("level", IntegerArgumentType.integer(1, 999))
-                        .executes(ctx -> setting(ctx, t, s -> s.startLevel = IntegerArgumentType.getInteger(ctx, "level")))))
-                .then(Commands.literal("pack").then(Commands.argument("pack", StringArgumentType.string())
-                        .suggests((c, b) -> SharedSuggestionProvider.suggest(LevelPacks.list().keySet(), b))
+                                StringArgument.getString(ctx, "mode").toUpperCase(Locale.ROOT).equals("FPV") ? "FPV" : "REMOTE")))))
+                .then(Commands.literal("level").then(Commands.argument("level", IntegerArgument.integer(1, 999))
+                        .executes(ctx -> setting(ctx, t, s -> s.startLevel = IntegerArgument.getInteger(ctx, "level")))))
+                .then(Commands.literal("pack").then(Commands.argument("pack", StringArgument.string())
+                        .suggests(SuggestionProviders.serverOnly((server, c, b) -> SuggestionContext.suggest(LevelPacks.list().keySet(), b)))
                         .executes(ctx -> setting(ctx, t, s -> {
-                            s.pack = StringArgumentType.getString(ctx, "pack");
+                            s.pack = StringArgument.getString(ctx, "pack");
                             s.startLevel = 1;
                         }))))
-                .then(Commands.literal("speed").then(Commands.argument("ms", IntegerArgumentType.integer(10, 200))
-                        .executes(ctx -> setting(ctx, t, s -> s.frameMillis = IntegerArgumentType.getInteger(ctx, "ms")))))
-                .then(Commands.literal("enemy").then(Commands.argument("speed", IntegerArgumentType.integer(0, 6))
-                        .executes(ctx -> setting(ctx, t, s -> s.enemySpeed = IntegerArgumentType.getInteger(ctx, "speed")))));
+                .then(Commands.literal("speed").then(Commands.argument("ms", IntegerArgument.integer(10, 200))
+                        .executes(ctx -> setting(ctx, t, s -> s.frameMillis = IntegerArgument.getInteger(ctx, "ms")))))
+                .then(Commands.literal("enemy").then(Commands.argument("speed", IntegerArgument.integer(0, 6))
+                        .executes(ctx -> setting(ctx, t, s -> s.enemySpeed = IntegerArgument.getInteger(ctx, "speed")))));
     }
 
     /** lists the boards of the current dimension, nearest first, with clickable menu links */

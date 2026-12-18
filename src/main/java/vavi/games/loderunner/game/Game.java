@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -848,6 +849,10 @@ public final class Game implements EngineListener {
         }
     }
 
+    private void sound(Vec3 v, Holder<SoundEvent> s, float volume, float pitch) {
+        sound(v, s.value(), volume, pitch);
+    }
+
     private void sound(Vec3 v, SoundEvent s, float volume, float pitch) {
         level.playSound(null, v.x, v.y, v.z, s, SoundSource.BLOCKS, volume, pitch);
     }
@@ -876,7 +881,7 @@ public final class Game implements EngineListener {
         lastDigX = x;
         lastDigY = y;
         if (count % 4 == 0) {
-            sound(cellCenter(x, y), SoundEvents.STONE_HIT, 0.5f, 1);
+            sound(cellCenter(x, y), SoundEvents.STONE.hitSound().orElseThrow(), 0.5f, 1);
         }
     }
 
@@ -900,7 +905,7 @@ public final class Game implements EngineListener {
 
     @Override
     public void holeClosed(int x, int y) {
-        sound(cellCenter(x, y), SoundEvents.STONE_PLACE, 1, 1);
+        sound(cellCenter(x, y), SoundEvents.STONE.placeSound().orElseThrow(), 1, 1);
     }
 
     @Override
