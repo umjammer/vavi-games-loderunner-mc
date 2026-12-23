@@ -211,7 +211,9 @@ public final class Game implements EngineListener {
         updateBossBar();
         bossBar.addPlayer(player);
 
-        String how = settings.mode == GameSettings.Mode.FPV
+        String how = settings.is3d()
+                ? "move: W/S/A/D in any direction, climb: jump/sneak, let go a bar: sneak, dig: attack (front) / use (back)"
+                : settings.mode == GameSettings.Mode.FPV
                 ? "move: W/S/A/D (along your view), climb: jump/sneak, dig: attack (front) / use (back)"
                 : "hold the controller: A/D move, W/S or jump/sneak climb, attack/use dig left/right";
         player.sendSystemMessage(Component.literal("[Lode Runner] " + how).withStyle(ChatFormatting.GRAY));
@@ -410,6 +412,12 @@ public final class Game implements EngineListener {
         engine = levels.get(levelIndex).newEngine(geometry.width(), seed, settings.enemySpeed);
         engine.setListener(this);
         frameAcc = 0;
+        lastX = engine.runnerPosX();
+        lastY = engine.runnerPosY();
+        lastZ = engine.runnerPosZ();
+        if (settings.is3d()) {
+            shown = null; // ladders of different levels can face different sides
+        }
         level.destroyBlockProgress(breakerId, BlockPos.ZERO, -1);
         syncBlocks();
         respawnEntities();
@@ -517,7 +525,16 @@ public final class Game implements EngineListener {
         e.needsSync = true;
     }
 
+    /** the position one frame before */
+    private double lastX, lastY, lastZ;
+
     private Vec3 runnerFeet() {
+        if (settings.is3d() && state == State.PLAYING) {
+            // frames and ticks have different lengths: between the last two frames, otherwise he moves unevenly
+            double t = Math.min(1, frameAcc / (double) Math.max(10, settings.frameMillis));
+            return geometry().feet(lastX + (engine.runnerPosX() - lastX) * t, lastY + (engine.runnerPosY() - lastY) * t,
+                    lastZ + (engine.runnerPosZ() - lastZ) * t);
+        }
         return geometry().feet(engine.runnerPosX(), engine.runnerPosY(), engine.runnerPosZ());
     }
 
@@ -711,10 +728,15 @@ public final class Game implements EngineListener {
 
     // ---- input
 
-    /** maps raw keys to the engine input: h, v, d, dig h, dig d */
-    private int[] mapInput(ServerPlayer p, InputPayload in) {
+    /** see {@link GameEngine#setInput} */
+    private record Input(double h, int v, double d, int dig, int digD) {
+        static final Input NONE = new Input(0, 0, 0, 0, 0);
+    }
+
+    /** maps raw keys to the engine input */
+    private Input mapInput(ServerPlayer p, InputPayload in) {
         if (in == null || !controlling) {
-            return new int[5];
+            return Input.NONE;
         }
         if (settings.is3d()) {
             return mapInput3d(p, in);
@@ -744,27 +766,32 @@ public final class Game implements EngineListener {
             int front = lastFacing;
             dig = in.has(InputPayload.ATTACK) ? front : in.has(InputPayload.USE) ? -front : 0;
         }
-        return new int[] {h, v, 0, dig, 0};
+        return new Input(h, v, 0, dig, 0);
     }
 
     /** 3d is fpv only */
-    private int[] mapInput3d(ServerPlayer p, InputPayload in) {
+    private Input mapInput3d(ServerPlayer p, InputPayload in) {
         int v = (in.has(InputPayload.JUMP) ? 1 : 0) - (in.has(InputPayload.SNEAK) ? 1 : 0);
         int f = (in.has(InputPayload.FORWARD) ? 1 : 0) - (in.has(InputPayload.BACK) ? 1 : 0);
         int s = (in.has(InputPayload.RIGHT) ? 1 : 0) - (in.has(InputPayload.LEFT) ? 1 : 0);
         int dig = (in.has(InputPayload.ATTACK) ? 1 : 0) - (in.has(InputPayload.USE) ? 1 : 0);
-        // camera relative, along the nearest axis of the view
         BoardGeometry g = geometry();
         double yaw = Math.toRadians(p.getYRot());
         double lookX = -Math.sin(yaw), lookZ = Math.cos(yaw);
+        // x: right, z: away on the board
         double x = g.alongX(lookX, lookZ);
         double z = g.alongZ(lookX, lookZ);
-        int fx = Math.abs(x) >= Math.abs(z) ? (x > 0 ? 1 : -1) : 0;
-        int fz = fx != 0 ? 0 : z > 0 ? 1 : -1;
-        // right of the view: (fx, fz) turned clockwise seen from above, x is right and z is away
-        int h = fx * f + fz * s;
-        int d = fz * f - fx * s;
-        return new int[] {h, v, d, fx * dig, fz * dig};
+        // free direction, relative to the view. right of the view is (z, -x)
+        double h = x * f + z * s;
+        double d = z * f - x * s;
+        double length = Math.hypot(h, d);
+        if (length > 0) {
+            h /= length;
+            d /= length;
+        }
+        // dig along the nearest axis of the view
+        boolean across = Math.abs(x) >= Math.abs(z);
+        return new Input(h, v, d, across ? (int) Math.signum(x) * dig : 0, across ? 0 : (int) Math.signum(z) * dig);
     }
 
     // ---- tick
@@ -799,11 +826,11 @@ public final class Game implements EngineListener {
             }
 
             InputPayload in = GameManager.get(level.getServer()).input(controller);
-            int[] input = mapInput(p, in);
+            Input input = mapInput(p, in);
 
             switch (state) {
             case READY -> {
-                if (java.util.Arrays.stream(input).anyMatch(i -> i != 0)) {
+                if (!input.equals(Input.NONE)) {
                     state = State.PLAYING;
                 } else if (level.getGameTime() % 10 == 0 && runner != null) {
                     // blink
@@ -818,7 +845,10 @@ public final class Game implements EngineListener {
                 int frameMillis = Math.max(10, settings.frameMillis);
                 while (frameAcc >= frameMillis && state == State.PLAYING) {
                     frameAcc -= frameMillis;
-                    engine.setInput(input[0], input[1], input[2], input[3], input[4]);
+                    lastX = engine.runnerPosX();
+                    lastY = engine.runnerPosY();
+                    lastZ = engine.runnerPosZ();
+                    engine.setInput(input.h, input.v, input.d, input.dig, input.digD);
                     GameEngine.Result r = engine.frame();
                     if (r == GameEngine.Result.DIED) {
                         died();

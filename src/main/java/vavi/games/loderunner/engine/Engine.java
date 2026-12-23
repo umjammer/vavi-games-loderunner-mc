@@ -269,8 +269,8 @@ public final class Engine implements GameEngine {
     }
 
     /** 2d, the depth inputs are ignored */
-    @Override public void setInput(int h, int v, int d, int dig, int digD) {
-        setInput(h, v, dig);
+    @Override public void setInput(double h, int v, double d, int dig, int digD) {
+        setInput((int) Math.signum(h), v, dig);
     }
 
     // ---- main

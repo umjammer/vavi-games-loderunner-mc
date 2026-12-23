@@ -29,9 +29,9 @@ the game engine is a headless port of [vavi-games-loderunner](../vavi-games-lode
 the board has 3 planes: black background, the level, glass foreground.
 sizes: 26x16 (PC-8801/9801) or 28x16 (Apple II).
 
-**3d mode**: real 3d maps, 4 or 8 blocks deep, in a glass box: rooms, towers, terraces, and bridges and bars in both
-directions. it has its own levels, its own engine and enemies which find their way in 3d. you walk and dig in four directions.
-3d is fpv only.
+**3d mode**: maps like an adventure playground, made of the original elements only (bricks, blocks, ladders, bars, traps, gold),
+in a glass box, 4 or 8 blocks deep: climbing walls, monkey bars, narrow beams, stepping stones, towers and tunnels.
+it has its own levels and its own engine: you walk in any direction, enemies move from cell to cell. 3d is fpv only.
 
 all board blocks are unbreakable, the engine owns them.
 
@@ -47,6 +47,7 @@ all board blocks are unbreakable, the engine owns them.
     * **fpv**: you become the runner (half size, inside the board)
       * W / S / A / D: move along the direction you look, jump / sneak: up / down
       * attack: dig the side you are looking at, use: dig the other side
+      * 3d: walk in any direction, sneak also lets go a bar, the rest as above
       * the mini map can be switched off. in 3d there is also a floor plan of the floor you are on
  5. break the control block (or `[Remove]`) to remove the board
 

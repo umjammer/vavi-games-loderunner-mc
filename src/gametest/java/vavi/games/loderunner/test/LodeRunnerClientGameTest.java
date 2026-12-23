@@ -227,6 +227,7 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
         sp.getServer().runCommand(cmd + "pack basic");
         sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 180 12", control.getX() + 0.5, control.getY() + 7, control.getZ() + 13.5));
         for (int depth : new int[] {4, 8}) {
+            context.runOnClient(mc -> mc.gui.hud.getChat().clearMessages(false));
             sp.getServer().runCommand(cmd + "3d " + depth);
             context.waitTicks(10);
             sp.getConnection().waitForChunksRender();
@@ -234,12 +235,24 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
             check(onGame(sp, control, g -> g.engine() instanceof vavi.games.loderunner.engine.Engine3d e && e.depth() == depth), "engine depth");
             check(onGame(sp, control, g -> differs(g, depth)), "all planes are the same: " + depth);
             check(onGame(sp, control, g -> g.level().getBlockState(g.geometry().pos(0, 0, 0)).is(ModContent.GLASS)
-                    && g.level().getBlockState(g.geometry().cell(0, 15, depth - 1)).is(ModContent.SOLID)), "no glass box: " + depth);
+                    && g.level().getBlockState(g.geometry().cell(0, 15, depth - 1)).is(ModContent.SOLID)
+                    && g.level().getBlockState(g.geometry().cell(6, 14, 0)).is(ModContent.BRICK)), "no glass box: " + depth);
         }
         sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 215 25", control.getX() - 14.5, control.getY() + 20, control.getZ() + 6.5));
         sp.getServer().runCommand(String.format("setblock %d %d %d minecraft:stone", control.getX() - 15, control.getY() + 19, control.getZ() + 6));
         context.waitTicks(10);
         context.takeScreenshot(TestScreenshotOptions.of("11_3d_above"));
+
+        // the levels from the outside
+        sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 180 12", control.getX() + 0.5, control.getY() + 9, control.getZ() + 11.5));
+        sp.getServer().runCommand(String.format("setblock %d %d %d minecraft:barrier", control.getX(), control.getY() + 8, control.getZ() + 11));
+        for (int n = 1; n <= 5; n++) {
+            sp.getServer().runCommand(cmd + "level " + n);
+            context.waitTicks(5);
+            context.runOnClient(mc -> mc.gui.hud.getChat().clearMessages(false));
+            sp.getConnection().waitForChunksRender();
+            context.takeScreenshot(TestScreenshotOptions.of("19_outside_" + n));
+        }
 
         // 3d is fpv only
         check(onGame(sp, control, g -> g.settings().mode) == GameSettings.Mode.FPV, "3d did not switch to fpv");
@@ -303,6 +316,18 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
         context.takeScreenshot(TestScreenshotOptions.of("14_3d_fpv_dug"));
         check(onGame(sp, control, g -> g.level().getBlockState(g.geometry().cell(g.engine().runnerX(), g.engine().runnerY() + 1, g.engine().runnerZ() + 1)).isAir()),
                 "3d fpv: no hole in depth");
+        // free direction: a diagonal between the axes
+        context.getInput().lookAt(-60, 10);
+        context.waitTicks(3);
+        double[] from = onGame(sp, control, g -> new double[] {g.engine().runnerPosX(), g.engine().runnerPosZ()});
+        context.getInput().holdKeyFor(o -> o.keyUp, 6);
+        context.waitTicks(3);
+        double[] moved = onGame(sp, control, g -> new double[] {g.engine().runnerPosX() - from[0], g.engine().runnerPosZ() - from[1]});
+        System.err.println("[loderunner-test] moved " + moved[0] + ", " + moved[1]);
+        check(moved[0] > 0.3 && Math.abs(moved[1] / moved[0] + Math.tan(Math.toRadians(30))) < 0.1, "3d fpv: not in the direction of the view");
+        // there is no jump
+        context.getInput().holdKeyFor(o -> o.keyJump, 5);
+        check(onGame(sp, control, g -> g.engine().runnerPosY()) == 13.5, "3d fpv: left the ground");
         context.getInput().lookAt(-90, 10);
         context.waitTicks(3);
         context.takeScreenshot(TestScreenshotOptions.of("15_3d_fpv_minimap"));
@@ -326,7 +351,7 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
             context.runOnClient(mc -> mc.gui.hud.getChat().clearMessages(false));
             sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).start(server.getPlayerList().getPlayers().get(0)));
             context.waitTicks(3);
-            context.getInput().lookAt(n == 5 ? -90 : n == 4 ? -60 : -120, -10);
+            context.getInput().lookAt(-120, -12);
             context.waitTicks(5);
             sp.getConnection().waitForChunksRender();
             context.takeScreenshot(TestScreenshotOptions.of("20_level3d_" + n));

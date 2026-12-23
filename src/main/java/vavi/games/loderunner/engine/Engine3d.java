@@ -10,8 +10,10 @@ package vavi.games.loderunner.engine;
 /**
  * Headless lode runner game engine for 3d levels ({@link Level3d}).
  * <p>
- * The rules, the timing and the sub cell clocks are the ones of the 2d {@link Engine}, extended to the z axis
- * (z 0: the viewer side): walking, hanging and digging work in four directions, a ladder can be entered from all sides.
+ * The rules and the timing are based on the 2d {@link Engine} (z 0: the viewer side), but the runner is not bound to
+ * the cells: he walks in any direction.
+ * he digs the brick next to the one he stands on, in four directions. ladders can be entered from all sides.
+ * enemies move from cell to cell in four directions.
  * <p>
  * The enemy ai is different: the original search only knows one plane, here the enemies follow the shortest way
  * through the level. Like the original enemies they do not see dug holes, so they can be trapped.
@@ -24,7 +26,6 @@ public final class Engine3d implements GameEngine {
     private static final int S_NONE = 0;
     private static final int S_STOP = 1;
     private static final int S_DIE = 2;
-    private static final int S_FALL = 3;
     private static final int S_DIG = 4;
 
     // directions (same as the original)
@@ -54,14 +55,23 @@ public final class Engine3d implements GameEngine {
     private EngineListener listener = new EngineListener() {};
 
     // runner
-    private int runnerX, runnerY, runnerZ, runnerClockX, runnerClockY, runnerClockZ, runnerDir;
+    /** the cell of the runner */
+    private int runnerX, runnerY, runnerZ, runnerDir;
+    /** x and z of the center in cell units, y of the feet: n when he stands in row n */
+    private double px, py, pz;
+    /** cells per frame, downward */
+    private double vy;
+    /** stands, climbs or hangs */
+    private boolean steady;
+    /** where he stands or stood last, the enemies go there */
+    private int groundX, groundY, groundZ;
     private int manStatus;
-    private int fallCount;
     private int digCount;
     private int digX = -1, digY = -1, digZ = -1;
 
     // input
-    private int vectH, vectV, vectD, digFlg, digFlgD;
+    private double vectH, vectD;
+    private int vectV, digFlg, digFlgD;
 
     // enemies
     private int enemyNum;
@@ -181,9 +191,12 @@ public final class Engine3d implements GameEngine {
         }
 
         runnerDir = 1;
-        runnerClockY = 2;
-        runnerClockX = 2;
-        runnerClockZ = 2;
+        px = runnerX + 0.5;
+        py = runnerY;
+        pz = runnerZ + 0.5;
+        groundX = runnerX;
+        groundY = runnerY;
+        groundZ = runnerZ;
 
         for (int i = 0; i < ENEMY_MAX; i++) {
             enemyClockY[i] = 2;
@@ -205,7 +218,6 @@ public final class Engine3d implements GameEngine {
             holeZ[i] = -1;
         }
 
-        fallCount = 0;
         digFlg = 0;
         vectH = 0;
         vectV = 0;
@@ -237,21 +249,19 @@ public final class Engine3d implements GameEngine {
     @Override public int runnerY() { return runnerY; }
     @Override public int runnerZ() { return runnerZ; }
     /** @return x in cell units, 0.0 = the left edge of the board, cell centers are x + 0.5 */
-    @Override public double runnerPosX() { return runnerX + 0.5 + (runnerClockX - 2) / 6.0; }
+    @Override public double runnerPosX() { return px; }
     /** @return y in cell units, 0.0 = the top edge, cell centers are y + 0.5 */
-    @Override public double runnerPosY() { return runnerY + 0.5 + (runnerClockY - 2) / 5.0; }
+    @Override public double runnerPosY() { return py + 0.5; }
     /** @return z in cell units, 0.0 = the viewer side, cell centers are z + 0.5 */
-    @Override public double runnerPosZ() { return runnerZ + 0.5 + (runnerClockZ - 2) / 6.0; }
+    @Override public double runnerPosZ() { return pz; }
     /**
      * 1: stop, 2: left, 3: right, 4: up, 5: down, 6: fall, 7: dig left, 8: dig right,
      * 9: away from the viewer, 10: toward the viewer, 11: dig away, 12: dig toward
      */
     @Override public int runnerDir() { return runnerDir; }
     @Override public boolean isDigging() { return manStatus == S_DIG; }
-    public boolean isFalling() { return manStatus == S_FALL; }
-    /** @return true when the runner hangs on a bar */
-    public boolean isHanging() { return getFG(runnerX, runnerY, runnerZ) == Tile.BAR && runnerClockY == 2; }
-    public boolean isClimbing() { return getFG(runnerX, runnerY, runnerZ) == Tile.LADDER; }
+    /** @return true when the runner stands, climbs or hangs, false in the air */
+    public boolean isSteady() { return steady; }
 
     @Override public int enemyCount() { return enemyNum; }
     @Override public double enemyPosX(int n) { return enemyX[n] + 0.5 + (enemyClockX[n] - 2) / 6.0; }
@@ -267,21 +277,17 @@ public final class Engine3d implements GameEngine {
     /** @return the pseudo random seed for the next level */
     @Override public int seed() { return x003; }
 
-    /**
-     * Sets the input, 3d.
-     *
-     * @param h -1: left, 0: none, 1: right
-     * @param v -1: down, 0: none, 1: up
-     * @param d -1: toward the viewer, 0: none, 1: away. used when h is 0 or blocked
-     * @param dig -1: dig left, 0: none, 1: dig right
-     * @param digD -1: dig toward the viewer, 0: none, 1: dig away. used when dig is 0
-     */
-    @Override public void setInput(int h, int v, int d, int dig, int digD) {
+    @Override public void setInput(double h, int v, double d, int dig, int digD) {
         vectH = h;
         vectV = v;
         vectD = d;
         digFlg = dig;
         digFlgD = digD;
+        double length = Math.hypot(h, d);
+        if (length > 1) { // not faster diagonally
+            vectH /= length;
+            vectD /= length;
+        }
         if (digFlg != 0 || digFlgD != 0) {
             vectH = 0;
             vectV = 0;
@@ -354,13 +360,23 @@ public final class Engine3d implements GameEngine {
 
     // ---- runner
 
-    private void runnerMove() {
-        byte b1, b2;
+    /** cells per frame */
+    private static final double WALK = 1 / 6.0;
+    private static final double CLIMB = 1 / 5.0;
+    private static final double GRAVITY = 0.025;
+    private static final double MAX_FALL = 0.3;
+    /** half width and height of the body */
+    private static final double R = 0.2;
+    private static final double BODY = 0.85;
+    private static final double EPS = 1e-6;
 
+    private static int floor(double d) { return (int) Math.floor(d); }
+
+    private void runnerMove() {
         if (manStatus == S_DIG) {
             if (isDug(runnerDir)) {
-                runnerPattern(runnerDir);
                 digBlock();
+                afterMove();
                 return;
             }
 
@@ -372,231 +388,271 @@ public final class Engine3d implements GameEngine {
             manStatus = S_STOP;
         }
 
-        b1 = getFG(runnerX, runnerY, runnerZ);
+        int cx = floor(px);
+        int cz = floor(pz);
+        int row = floor(py + 1 - EPS); // of the feet
+        boolean aligned = Math.abs(py - Math.rint(py)) < EPS;
+        byte at = getFG(cx, row, cz);
+        boolean ladder = at == Tile.LADDER;
+        boolean grounded = aligned && isFloor(px, row + 1, pz);
+        boolean hanging = aligned && !grounded && at == Tile.BAR;
+        steady = ladder || grounded || hanging;
 
-        if (b1 == 3 || (b1 == 4 && runnerClockY == 2)) {
-            manStatus = S_STOP;
-        } else if (runnerClockY < 2) {
-            manStatus = S_FALL;
-        } else {
-            if (runnerY < YB) {
-                b2 = getBG(runnerX, runnerY + 1, runnerZ);
-                if (b2 == 0) {
-                    if (fallCount != 0 || enemyDroppingInto(runnerX, runnerY + 1, runnerZ) >= 0) {
-                        // an enemy dropping into the hole below works as a floor (as an enemy in a hole does)
-                        if (fallCount == 0 && (runnerDir == 3 || runnerDir == 9)) {
-                            fallCount = 4;
-                        }
-                        manStatus = S_STOP;
-                    } else {
-                        manStatus = S_FALL;
-                    }
-                } else if (b2 == 1 || b2 == 3 || b2 == 2) {
-                    manStatus = S_STOP;
-                } else if (b2 == 8) {
-                    manStatus = S_STOP;
-                    if (runnerDir == 3 || runnerDir == 9) {
-                        fallCount = 4;
-                    } else {
-                        fallCount = 0;
-                    }
-                } else {
-                    manStatus = S_FALL;
-                }
-            } else {
-                manStatus = S_STOP;
-            }
-        }
-        if (manStatus == S_FALL) {
-            runnerPattern(6);
-            return;
-        }
-
-        if (fallCount != 0) {
-            fallCount--;
-        }
-
-        if (vectV == 1) { // up
-            if (b1 == 3 || (runnerClockY > 2 && getFG(runnerX, runnerY + 1, runnerZ) == 3)) {
-                b2 = getBG(runnerX, runnerY - 1, runnerZ);
-                if (runnerClockY > 2 || (runnerY != 0 && b2 != 1 && b2 != 2 && b2 != 5)) {
-                    runnerPattern(4);
-                    return;
-                }
-            }
-        } else if (vectV == -1) { // down
-            b2 = getBG(runnerX, runnerY + 1, runnerZ);
-            if (runnerClockY < 2 || (runnerY != YB && b2 != 1 && b2 != 2)) {
-                runnerPattern(5);
-                return;
-            }
-        } else if (digFlg == 1) { // dig right
-            if (isDug(8)) {
-                manStatus = S_DIG;
-                digCount = 0;
-                runnerPattern(8);
-                digBlock();
-                return;
-            }
-        } else if (digFlg == -1) { // dig left
-            if (isDug(7)) {
-                manStatus = S_DIG;
-                digCount = 0;
-                runnerPattern(7);
-                digBlock();
-                return;
-            }
-        } else if (digFlgD != 0) { // dig away, toward
-            int d = digFlgD > 0 ? 11 : 12;
+        if (steady && (digFlg != 0 || digFlgD != 0)) {
+            int d = digFlg > 0 ? 8 : digFlg < 0 ? 7 : digFlgD > 0 ? 11 : 12;
             if (isDug(d)) {
                 manStatus = S_DIG;
                 digCount = 0;
-                runnerPattern(d);
+                runnerDir = d;
                 digBlock();
-                return;
-            }
-        }
-        if (vectH == -1) { // left
-            b2 = BGl(runnerX, runnerY, runnerZ);
-            if (runnerClockX >= 2 || (runnerX != 0 && b2 != 1 && b2 != 2 && b2 != 5)) {
-                runnerPattern(2);
-                return;
-            }
-        } else if (vectH == 1) { // right
-            b2 = BGr(runnerX, runnerY, runnerZ);
-            if (runnerClockX < 2 || (runnerX != xr && b2 != 1 && b2 != 2 && b2 != 5)) {
-                runnerPattern(3);
-                return;
-            }
-        }
-        if (vectD == 1) { // away
-            b2 = getBG(runnerX, runnerY, runnerZ + 1);
-            if (runnerClockZ < 2 || (runnerZ != zb && b2 != 1 && b2 != 2 && b2 != 5)) {
-                runnerPattern(9);
-                return;
-            }
-        } else if (vectD == -1) { // toward
-            b2 = getBG(runnerX, runnerY, runnerZ - 1);
-            if (runnerClockZ > 2 || (runnerZ != 0 && b2 != 1 && b2 != 2 && b2 != 5)) {
-                runnerPattern(10);
+                afterMove();
                 return;
             }
         }
 
-        runnerPattern(1);
+        int dir = 1;
+        if (vectH != 0 || vectD != 0) {
+            dir = Math.abs(vectH) >= Math.abs(vectD) ? (vectH > 0 ? 3 : 2) : (vectD > 0 ? 9 : 10);
+        }
+
+        if (ladder) {
+            vy = 0;
+            if (vectV > 0) {
+                dir = 4;
+                centerInColumn(cx, cz);
+                double to = py - CLIMB;
+                if (getFG(cx, row - 1, cz) != Tile.LADDER) {
+                    to = Math.max(to, row - 1); // stand on the top
+                }
+                if (row > 0 || to >= 0) {
+                    moveUp(to);
+                }
+            } else if (vectV < 0) {
+                dir = 5;
+                centerInColumn(cx, cz);
+                byte below = getBG(cx, row + 1, cz);
+                boolean end = row >= YB || below == Tile.BRICK || below == Tile.BLOCK;
+                py = end ? Math.min(py + CLIMB, row) : py + CLIMB;
+            }
+        } else if (grounded && vectV < 0 && row < YB && getFG(cx, row + 1, cz) == Tile.LADDER) {
+            dir = 5;
+            centerInColumn(cx, cz);
+            py += CLIMB;
+        } else if (hanging && vectV >= 0) {
+            vy = 0;
+        } else {
+            if (grounded) {
+                vy = 0;
+            } else {
+                fall();
+            }
+        }
+
+        double mx = vectH * WALK;
+        double mz = vectD * WALK;
+        if (hanging && vectV >= 0) {
+            // he does not slip off the bar, only onto something or one step down, sneaking lets it go
+            if (!canHang(floor(px + mx), row, cz)) {
+                mx = 0;
+            }
+            if (!canHang(floor(px + mx), row, floor(pz + mz))) {
+                mz = 0;
+            }
+        }
+        boolean blocked = moveX(mx);
+        blocked |= moveZ(mz);
+        if (blocked && ladder && !aligned && vectV == 0) {
+            // stepping off a ladder: get level with the floor
+            double up = py - Math.floor(py);
+            if (up <= 0.5) {
+                moveUp(py - Math.min(CLIMB, up));
+            } else {
+                py += Math.min(CLIMB, 1 - up);
+            }
+        }
+
+        runnerDir = dir;
+        afterMove();
     }
 
-    private void runnerPattern(int d) {
-        // back to the center of the other axes
-        int h = 0;
-        int v = 0;
-        int w = 0;
-
-        if (d >= 4) {
-            h = Integer.signum(2 - runnerClockX);
+    private void fall() {
+        vy = Math.min(vy + GRAVITY, MAX_FALL);
+        double to = py + vy;
+        int r = (int) Math.ceil(py - EPS); // the next row to stand in
+        if (to >= r) {
+            boolean bar = vectV >= 0 && getFG(floor(px), r, floor(pz)) == Tile.BAR && r > py + EPS;
+            if (bar || isFloor(px, r + 1, pz)) {
+                py = r;
+                vy = 0;
+                return;
+            }
         }
-        if (d == 2 || d == 3 || d >= 7) {
-            v = Integer.signum(runnerClockY - 2);
-        }
-        if (d != 1 && d != 9 && d != 10) {
-            w = Integer.signum(2 - runnerClockZ);
-        }
+        py = to;
+    }
 
-        byte b = getFG(runnerX, runnerY, runnerZ);
+    /** @return false when the head hits something */
+    private boolean moveUp(double to) {
+        int now = floor(py + 1 - BODY + EPS);
+        int head = floor(to + 1 - BODY + EPS);
+        if (head < now && (head < 0 || touchesWall(px, head, pz))) {
+            py = Math.min(py, head + BODY);
+            return false;
+        }
+        py = to;
+        return true;
+    }
 
-        if (d == 4 || v == 1) {
-            if (runnerClockY != 0) {
-                runnerClockY--;
-            } else {
-                if (b == 1) {
-                    b = 0;
+    /** toward the middle of a ladder, so that he fits through the floor */
+    private void centerInColumn(int cx, int cz) {
+        double free = 0.5 - R - 0.02;
+        double x = Math.max(cx + 0.5 - free, Math.min(cx + 0.5 + free, px));
+        double z = Math.max(cz + 0.5 - free, Math.min(cz + 0.5 + free, pz));
+        px += Math.max(-WALK, Math.min(WALK, x - px));
+        pz += Math.max(-WALK, Math.min(WALK, z - pz));
+    }
+
+    private boolean isWall(int x, int y, int z) {
+        if (!inside(x, y, z)) {
+            return true;
+        }
+        byte b = getBG(x, y, z);
+        return b == Tile.BRICK || b == Tile.BLOCK || b == Tile.TRAP;
+    }
+
+    /** the body at (x, z) touches a wall in the row */
+    private boolean touchesWall(double x, int y, double z) {
+        for (int ix = floor(x - R); ix <= floor(x + R); ix++) {
+            for (int iz = floor(z - R); iz <= floor(z + R); iz++) {
+                if (isWall(ix, y, iz)) {
+                    return true;
                 }
-                setBG(runnerX, runnerY, runnerZ, b);
-                runnerY--;
-                runnerClockY = 4;
+            }
+        }
+        return false;
+    }
+
+    private boolean isFloorCell(int x, int y, int z) {
+        if (y > YB) {
+            return true;
+        }
+        if (!inside(x, y, z)) {
+            return false;
+        }
+        byte b = getBG(x, y, z);
+        // he can stand on the head of an enemy, also when it drops into a hole
+        return b == Tile.BRICK || b == Tile.BLOCK || b == Tile.ENEMY || getFG(x, y, z) == Tile.LADDER
+                || enemyDroppingInto(x, y, z) >= 0;
+    }
+
+    /** the body at (x, z) stands on something in the row */
+    private boolean isFloor(double x, int y, double z) {
+        for (int ix = floor(x - R); ix <= floor(x + R); ix++) {
+            for (int iz = floor(z - R); iz <= floor(z + R); iz++) {
+                if (isFloorCell(ix, y, iz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean canHang(int x, int y, int z) {
+        byte b = getFG(x, y, z);
+        return b == Tile.BAR || b == Tile.LADDER || isFloorCell(x, y + 1, z) || isWall(x, y, z)
+                || (!isWall(x, y + 1, z) && isFloorCell(x, y + 2, z)); // a step down
+    }
+
+    /** @return true when blocked */
+    private boolean moveX(double d) {
+        if (d == 0) {
+            return false;
+        }
+        double edge = d > 0 ? R : -R;
+        int from = floor(px + edge);
+        int to = floor(px + d + edge);
+        if (to != from) { // only a cell which he enters now can stop him
+            for (int y = floor(py + 1 - BODY + EPS); y <= floor(py + 1 - EPS); y++) {
+                for (int iz = floor(pz - R); iz <= floor(pz + R); iz++) {
+                    if (isWall(to, y, iz)) {
+                        px = d > 0 ? Math.max(px, to - R - EPS) : Math.min(px, to + 1 + R + EPS);
+                        return true;
+                    }
+                }
+            }
+        }
+        px += d;
+        return false;
+    }
+
+    /** @return true when blocked */
+    private boolean moveZ(double d) {
+        if (d == 0) {
+            return false;
+        }
+        double edge = d > 0 ? R : -R;
+        int from = floor(pz + edge);
+        int to = floor(pz + d + edge);
+        if (to != from) {
+            for (int y = floor(py + 1 - BODY + EPS); y <= floor(py + 1 - EPS); y++) {
+                for (int ix = floor(px - R); ix <= floor(px + R); ix++) {
+                    if (isWall(ix, y, to)) {
+                        pz = d > 0 ? Math.max(pz, to - R - EPS) : Math.min(pz, to + 1 + R + EPS);
+                        return true;
+                    }
+                }
+            }
+        }
+        pz += d;
+        return false;
+    }
+
+    /** cell occupancy, gold, enemies */
+    private void afterMove() {
+        int x = floor(px);
+        int y = Math.min(YB, Math.max(0, floor(py + 0.5)));
+        int z = floor(pz);
+        if (x != runnerX || y != runnerY || z != runnerZ) {
+            if (getBG(runnerX, runnerY, runnerZ) == Tile.RUNNER) {
+                byte b = getFG(runnerX, runnerY, runnerZ);
+                setBG(runnerX, runnerY, runnerZ, b == Tile.BRICK || b == Tile.GOLD ? 0 : b);
+            }
+            runnerX = x;
+            runnerY = y;
+            runnerZ = z;
+        }
+        byte occupied = getBG(x, y, z);
+        if (occupied != Tile.BRICK && occupied != Tile.BLOCK && occupied != Tile.ENEMY) {
+            setBG(x, y, z, Tile.RUNNER);
+        }
+
+        if (steady) {
+            groundX = x;
+            groundY = y;
+            groundZ = z;
+            if (!supported(x, y, z)) { // on an edge: the cell he stands on
+                for (int ix = floor(px - R); ix <= floor(px + R); ix++) {
+                    for (int iz = floor(pz - R); iz <= floor(pz + R); iz++) {
+                        if (inside(ix, y, iz) && !isWall(ix, y, iz) && supported(ix, y, iz)) {
+                            groundX = ix;
+                            groundZ = iz;
+                        }
+                    }
+                }
             }
         }
 
-        if (d == 5 || d == 6) {
-            if (runnerClockY != 4) {
-                runnerClockY++;
-            } else {
-                if (b == 1) {
-                    b = 0;
-                }
-                setBG(runnerX, runnerY, runnerZ, b);
-                runnerY++;
-                runnerClockY = 0;
-            }
-        }
-
-        if (d == 2 || h == -1) {
-            if (runnerClockX <= 0) {
-                if (b == 1) {
-                    b = 0;
-                }
-                setBG(runnerX, runnerY, runnerZ, b);
-                runnerX--;
-                runnerClockX = 5;
-            } else {
-                runnerClockX--;
-            }
-        }
-        if (d == 3 || h == 1) {
-            if (runnerClockX >= 5) {
-                if (b == 1) {
-                    b = 0;
-                }
-                setBG(runnerX, runnerY, runnerZ, b);
-                runnerX++;
-                runnerClockX = 0;
-            } else {
-                runnerClockX++;
-            }
-        }
-
-        if (d == 10 || w == -1) {
-            if (runnerClockZ <= 0) {
-                if (b == 1) {
-                    b = 0;
-                }
-                setBG(runnerX, runnerY, runnerZ, b);
-                runnerZ--;
-                runnerClockZ = 5;
-            } else {
-                runnerClockZ--;
-            }
-        }
-        if (d == 9 || w == 1) {
-            if (runnerClockZ >= 5) {
-                if (b == 1) {
-                    b = 0;
-                }
-                setBG(runnerX, runnerY, runnerZ, b);
-                runnerZ++;
-                runnerClockZ = 0;
-            } else {
-                runnerClockZ++;
-            }
-        }
-
-        setBG(runnerX, runnerY, runnerZ, Tile.RUNNER);
-
-        if (b == 7 && runnerClockX == 2 && runnerClockY == 2 && runnerClockZ == 2) {
+        if (getFG(x, y, z) == Tile.GOLD) {
             goldNum--;
-            setFG(runnerX, runnerY, runnerZ, (byte) 0);
-            listener.goldCollected(runnerX, runnerY, runnerZ);
+            setFG(x, y, z, (byte) 0);
+            listener.goldCollected(x, y, z);
             addScore(250);
         }
 
-        // sprite collision (putBlock_r in the original)
         for (int n = 0; n < enemyNum; n++) {
             if (enemyClockB[n] == 0 && touches(n)) {
                 manStatus = S_DIE;
             }
         }
-
-        runnerDir = d;
     }
 
     /**
@@ -625,22 +681,23 @@ public final class Engine3d implements GameEngine {
 
     /** the runner walks over the head of an enemy dropping into a hole, it does not touch him */
     private boolean droppingUnderRunner(int n) {
-        return runnerClockY == 2 && enemyDroppingInto(enemyX[n], runnerY + 1, enemyZ[n]) == n;
+        return steady && enemyDroppingInto(enemyX[n], runnerY + 1, enemyZ[n]) == n;
     }
 
     private boolean touches(int n) {
         if (droppingUnderRunner(n)) {
             return false;
         }
-        int tx = Math.abs((enemyX[n] - runnerX) * 6 + enemyClockX[n] - runnerClockX);
-        int ty = Math.abs((enemyY[n] - runnerY) * 5 + enemyClockY[n] - runnerClockY);
-        int tz = Math.abs((enemyZ[n] - runnerZ) * 6 + enemyClockZ[n] - runnerClockZ);
-        if (tx < 3 && ty < 3 && tz < 3) {
-            return true;
+        double dx = Math.abs(enemyPosX(n) - px);
+        double dy = Math.abs(enemyPosY(n) - runnerPosY());
+        double dz = Math.abs(enemyPosZ(n) - pz);
+        if (dy >= 0.59) {
+            return false;
         }
-        // moving along one axis centers the other one, so an enemy could never reach the runner at a cell corner
-        return ty < 3 && tx <= 3 && tz <= 3
-                && enemyX[n] == runnerX && enemyY[n] == runnerY && enemyZ[n] == runnerZ;
+        // an enemy in the same cell reaches every corner of it
+        boolean sameCell = enemyX[n] == runnerX && enemyY[n] == runnerY && enemyZ[n] == runnerZ;
+        double reach = sameCell ? 0.55 : 0.45;
+        return dx < reach && dz < reach;
     }
 
     private boolean isDug(int d) {
@@ -683,7 +740,7 @@ public final class Engine3d implements GameEngine {
         int x = runnerX + (runnerDir == 7 ? -1 : runnerDir == 8 ? 1 : 0);
         int z = runnerZ + (runnerDir == 12 ? -1 : runnerDir == 11 ? 1 : 0);
 
-        if (digCount == 12) {
+        if (digCount >= 12) {
             setBG(x, runnerY + 1, z, (byte) 0);
             manStatus = S_NONE;
             digX = -1;
@@ -710,7 +767,7 @@ public final class Engine3d implements GameEngine {
         digY = runnerY + 1;
         digZ = z;
         listener.digging(digX, digY, digZ, digCount);
-        digCount++;
+        digCount += 2; // twice as fast as in 2d, enemies come around corners
     }
 
     // ---- system
@@ -759,6 +816,16 @@ public final class Engine3d implements GameEngine {
         int z = holeZ[n];
 
         int b = getBG(x, y, z);
+
+        if (runnerX == x && runnerZ == z) {
+            if (runnerY == y) {
+                b = 9; // also when he shares the hole with an enemy
+            } else if (runnerY == y - 1 && py > runnerY) {
+                // just dropping into it: he stands on the closed brick
+                py = runnerY;
+                vy = 0;
+            }
+        }
 
         if (b != 0) {
             if (b == 9) {
@@ -1198,14 +1265,14 @@ public final class Engine3d implements GameEngine {
 
     /** computes {@link #dist}, the steps from every cell to the place where the runner is or will land */
     private void updateField() {
-        int ty = runnerY;
-        if (getFG(runnerX, ty, runnerZ) == 1) {
+        int ty = groundY;
+        if (ty > 0 && getFG(groundX, ty, groundZ) == 1) {
             ty--; // in a hole
         }
-        while (!supported(runnerX, ty, runnerZ)) {
+        while (!supported(groundX, ty, groundZ)) {
             ty++;
         }
-        int target = cell(runnerX, ty, runnerZ);
+        int target = cell(groundX, ty, groundZ);
         if (target == fieldTarget) {
             return;
         }
@@ -1266,12 +1333,13 @@ public final class Engine3d implements GameEngine {
         int steps = dist[cell(x, y, z)];
 
         if (steps == 0) {
-            int cx = runnerClockX - enemyClockX[n];
-            int cz = runnerClockZ - enemyClockZ[n];
-            if (x != runnerX || z != runnerZ || (cx == 0 && cz == 0)) {
-                return 1;
+            // he can be anywhere around the cell, go toward him without leaving it
+            double ex = px - enemyPosX(n);
+            double ez = pz - enemyPosZ(n);
+            if (Math.abs(ex) >= Math.abs(ez) && Math.abs(ex) > 0.1) {
+                return ex > 0 ? (enemyClockX[n] < 5 ? 3 : 1) : (enemyClockX[n] > 0 ? 2 : 1);
             }
-            return Math.abs(cx) >= Math.abs(cz) ? (cx > 0 ? 3 : 2) : (cz > 0 ? 9 : 10);
+            return Math.abs(ez) <= 0.1 ? 1 : ez > 0 ? (enemyClockZ[n] < 5 ? 9 : 1) : (enemyClockZ[n] > 0 ? 10 : 1);
         }
 
         // turn in the center of a cell only

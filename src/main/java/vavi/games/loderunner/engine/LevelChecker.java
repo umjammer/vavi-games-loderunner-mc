@@ -104,6 +104,16 @@ public final class LevelChecker {
         return b == Tile.BRICK || b == Tile.BLOCK || b == Tile.TRAP;
     }
 
+    private boolean holds(int x, int y, int z, boolean escape) {
+        byte at = tile(x, y, z, escape);
+        byte below = tile(x, y + 1, z, escape);
+        if (at == Tile.LADDER || at == Tile.BAR || y + 1 >= h || below == Tile.BRICK || below == Tile.BLOCK || below == Tile.LADDER) {
+            return true;
+        }
+        byte step = tile(x, y + 2, z, escape); // one block down
+        return below != Tile.TRAP && (step == Tile.BRICK || step == Tile.BLOCK || step == Tile.LADDER);
+    }
+
     private static final int[][] SIDES = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
 
     private List<Integer> next(int s, boolean escape) {
@@ -123,7 +133,8 @@ public final class LevelChecker {
         for (int[] d : SIDES) {
             int nx = x + d[0];
             int nz = z + d[1];
-            if (!wall(tile(nx, y, nz, escape))) {
+            // 3d: he does not slip off a bar sideways, see Engine3d
+            if (!wall(tile(nx, y, nz, escape)) && (dp == 1 || cur != Tile.BAR || holds(nx, y, nz, escape))) {
                 r.add(state(nx, y, nz, false));
             }
             // dig: the brick below the next cell, the cell above it must be empty (not gold, ladder, bar)

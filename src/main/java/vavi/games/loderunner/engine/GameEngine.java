@@ -81,13 +81,15 @@ public interface GameEngine {
     void setListener(EngineListener listener);
 
     /**
-     * @param h -1: left, 1: right
+     * h and d are a direction vector in 3d, only the sign of h is used in 2d.
+     *
+     * @param h -1: left ~ 1: right
      * @param v -1: down, 1: up
-     * @param d -1: toward the viewer, 1: away (3d)
+     * @param d -1: toward the viewer ~ 1: away (3d)
      * @param dig -1: dig left, 1: dig right
      * @param digD -1: dig toward the viewer, 1: dig away (3d)
      */
-    void setInput(int h, int v, int d, int dig, int digD);
+    void setInput(double h, int v, double d, int dig, int digD);
 
     /** advances one frame */
     Result frame();
