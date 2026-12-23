@@ -265,12 +265,7 @@ public final class GameManager {
                     continue;
                 }
                 GameSettings s = e.settings != null ? e.settings : new GameSettings();
-                if (s.mode == null) {
-                    s.mode = GameSettings.Mode.REMOTE;
-                }
-                if (s.pack == null) {
-                    s.pack = LevelPacks.DEFAULT_PACK;
-                }
+                s.normalize();
                 BlockPos pos = new BlockPos(e.x, e.y, e.z);
                 Game game = new Game(level, pos, facing, s);
                 games.put(new Key(dim, pos), game);

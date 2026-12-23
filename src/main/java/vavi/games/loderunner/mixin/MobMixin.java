@@ -15,7 +15,7 @@ import vavi.games.loderunner.game.Game;
 
 
 /**
- * Game enemies (pillagers) must not despawn, even on peaceful difficulty.
+ * Game enemies must not despawn, even on peaceful difficulty, and zombies must not burn in the daylight.
  *
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
  * @version 0.00 2026-11-23 nsano initial version <br>
@@ -25,6 +25,13 @@ public abstract class MobMixin {
 
     @Inject(method = "checkDespawn", at = @At("HEAD"), cancellable = true)
     private void loderunner$keep(CallbackInfo ci) {
+        if (((Mob) (Object) this).entityTags().contains(Game.ENTITY_TAG)) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "burnUndead", at = @At("HEAD"), cancellable = true)
+    private void loderunner$noSunBurn(CallbackInfo ci) {
         if (((Mob) (Object) this).entityTags().contains(Game.ENTITY_TAG)) {
             ci.cancel();
         }

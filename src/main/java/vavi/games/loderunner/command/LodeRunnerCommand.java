@@ -15,6 +15,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -34,6 +35,7 @@ import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import vavi.games.loderunner.ModContent;
+import vavi.games.loderunner.game.EnemyType;
 import vavi.games.loderunner.game.Game;
 import vavi.games.loderunner.game.GameManager;
 import vavi.games.loderunner.game.GameSettings;
@@ -53,12 +55,18 @@ import vavi.games.loderunner.game.LevelPacks;
  * /loderunner &lt;control block pos&gt; pack &lt;name&gt;
  * /loderunner &lt;control block pos&gt; speed &lt;ms per frame&gt;
  * /loderunner &lt;control block pos&gt; enemy &lt;0-6&gt;
+ * /loderunner &lt;control block pos&gt; enemy pillager|creeper|zombie
+ * /loderunner &lt;control block pos&gt; 3d off|4|8  (fpv only)
+ * /loderunner &lt;control block pos&gt; minimap on|off  (also while playing)
  * </pre>
  *
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
  * @version 0.00 2026-11-23 nsano initial version <br>
  */
 public final class LodeRunnerCommand {
+
+    private static final SimpleCommandExceptionType FPV_ONLY =
+            new SimpleCommandExceptionType(Component.literal("3d is fpv only, switch 3d off for the remote mode"));
 
     private LodeRunnerCommand() {}
 
@@ -81,6 +89,19 @@ public final class LodeRunnerCommand {
     }
 
     private static ArgumentBuilder<CommandSourceStack, ?> subcommands(ArgumentBuilder<CommandSourceStack, ?> parent, Target t) {
+        ArgumentBuilder<CommandSourceStack, ?> enemy = Commands.literal("enemy")
+                .then(Commands.argument("speed", IntegerArgument.integer(0, 6))
+                        .executes(ctx -> setting(ctx, t, s -> s.enemySpeed = IntegerArgument.getInteger(ctx, "speed"))));
+        for (EnemyType type : EnemyType.values()) {
+            enemy.then(Commands.literal(type.id()).executes(ctx -> setting(ctx, t, s -> s.enemyType = type)));
+        }
+        ArgumentBuilder<CommandSourceStack, ?> depth = Commands.literal("3d");
+        for (int d : GameSettings.DEPTHS) {
+            depth.then(Commands.literal(d == 1 ? "off" : String.valueOf(d)).executes(ctx -> setting(ctx, t, s -> {
+                s.depth = d;
+                s.normalize();
+            })));
+        }
         return parent
                 .then(action("menu", t, (g, p) -> g.showMenu(p)))
                 .then(action("start", t, (g, p) -> g.start(p)))
@@ -97,8 +118,13 @@ public final class LodeRunnerCommand {
                         }))))
                 .then(Commands.literal("mode").then(Commands.argument("mode", StringArgument.word())
                         .suggests(SuggestLiteralString.suggestLiteral("fpv", "remote"))
-                        .executes(ctx -> setting(ctx, t, s -> s.mode = GameSettings.Mode.valueOf(
-                                StringArgument.getString(ctx, "mode").toUpperCase(Locale.ROOT).equals("FPV") ? "FPV" : "REMOTE")))))
+                        .executes(ctx -> setting(ctx, t, s -> {
+                            boolean fpv = StringArgument.getString(ctx, "mode").toUpperCase(Locale.ROOT).equals("FPV");
+                            if (!fpv && s.is3d()) {
+                                throw FPV_ONLY.create();
+                            }
+                            s.mode = fpv ? GameSettings.Mode.FPV : GameSettings.Mode.REMOTE;
+                        }))))
                 .then(Commands.literal("level").then(Commands.argument("level", IntegerArgument.integer(1, 999))
                         .executes(ctx -> setting(ctx, t, s -> s.startLevel = IntegerArgument.getInteger(ctx, "level")))))
                 .then(Commands.literal("pack").then(Commands.argument("pack", StringArgument.string())
@@ -109,8 +135,11 @@ public final class LodeRunnerCommand {
                         }))))
                 .then(Commands.literal("speed").then(Commands.argument("ms", IntegerArgument.integer(10, 200))
                         .executes(ctx -> setting(ctx, t, s -> s.frameMillis = IntegerArgument.getInteger(ctx, "ms")))))
-                .then(Commands.literal("enemy").then(Commands.argument("speed", IntegerArgument.integer(0, 6))
-                        .executes(ctx -> setting(ctx, t, s -> s.enemySpeed = IntegerArgument.getInteger(ctx, "speed")))));
+                .then(enemy)
+                .then(depth)
+                .then(Commands.literal("minimap")
+                        .then(Commands.literal("on").executes(ctx -> setting(ctx, t, true, s -> s.minimap = true)))
+                        .then(Commands.literal("off").executes(ctx -> setting(ctx, t, true, s -> s.minimap = false))));
     }
 
     /** lists the boards of the current dimension, nearest first, with clickable menu links */
@@ -157,12 +186,17 @@ public final class LodeRunnerCommand {
     }
 
     private static int setting(CommandContext<CommandSourceStack> ctx, Target t, SettingChange change) throws CommandSyntaxException {
+        return setting(ctx, t, false, change);
+    }
+
+    /** @param live can be changed while playing */
+    private static int setting(CommandContext<CommandSourceStack> ctx, Target t, boolean live, SettingChange change) throws CommandSyntaxException {
         Game g = t.resolve(ctx);
         if (g == null) {
             ctx.getSource().sendFailure(Component.literal("no lode runner board there"));
             return 0;
         }
-        if (g.isRunning()) {
+        if (g.isRunning() && !live) {
             ctx.getSource().sendFailure(Component.literal("stop the game first"));
             return 0;
         }

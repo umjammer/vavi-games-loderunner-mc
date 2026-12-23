@@ -29,6 +29,9 @@ public final class Minimap implements HudElement {
     private static final int LADDER = 0xFFD8C8A0;
     private static final int BAR = 0xFF48B518;
     private static final int GOLD = 0xFFFFD000;
+    /** 3d: in another slice */
+    private static final int GOLD_OTHER = 0xFF907820;
+    private static final int ENEMY_OTHER = 0xB0B06060;
     private static final int RUNNER = 0xFF40E0FF;
     private static final int ENEMY = 0xFFFF3030;
     private static final int ENEMY_TRAPPED = 0xFF902020;
@@ -83,6 +86,7 @@ public final class Minimap implements HudElement {
                 }
                 case Tile.BAR -> g.fill(px, py, px + c, py + 1, BAR);
                 case Tile.GOLD -> g.fill(px + 1, py + c / 2, px + c - 1, py + c, GOLD);
+                case MinimapPayload.GOLD_OTHER_SLICE -> g.fill(px + 1, py + c / 2, px + c - 1, py + c, GOLD_OTHER);
                 default -> {}
                 }
             }
@@ -92,7 +96,8 @@ public final class Minimap implements HudElement {
         byte[] f = p.enemyFlags();
         for (int i = 0; i < f.length; i++) {
             int color = (f[i] & MinimapPayload.APPEARING) != 0 ? ENEMY_APPEARING
-                    : (f[i] & MinimapPayload.TRAPPED) != 0 ? ENEMY_TRAPPED : ENEMY;
+                    : (f[i] & MinimapPayload.TRAPPED) != 0 ? ENEMY_TRAPPED
+                    : (f[i] & MinimapPayload.OTHER_SLICE) != 0 ? ENEMY_OTHER : ENEMY;
             dot(g, x0, y0, c, e[i * 2], e[i * 2 + 1], color);
             if ((f[i] & MinimapPayload.CARRYING_GOLD) != 0) {
                 int px = x0 + Math.round(e[i * 2] * c);

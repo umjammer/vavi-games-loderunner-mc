@@ -22,10 +22,16 @@ package vavi.games.loderunner.engine;
  * <li>fg: static level (bricks stay bricks even when dug, gold is removed when taken)</li>
  * <li>bg: dynamic layer (dug bricks become space, {@link Tile#ENEMY} / {@link Tile#RUNNER} occupancy)</li>
  * </ul>
+ * <p>
+ * 3d: the level is extruded to {@code depth} slices, z 0 (toward the viewer) ~ depth-1. every slice has the same terrain,
+ * the runner, the enemies and each gold are in one slice, a hole is dug in one slice only.
+ * the sub cell clock of z works like the horizontal one. each slice obeys the 2d rules, so with depth 1
+ * the engine is exactly the original.
  *
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
  * @version 1.10 970928 nsano port to java <br>
  *          2.00 2026-11-23 nsano headless, for minecraft <br>
+ *          3.00 2026-12-23 nsano depth <br>
  */
 public final class Engine {
 
@@ -39,9 +45,12 @@ public final class Engine {
 
     // directions (same as the original)
     // 1: stop, 2: left, 3: right, 4: up, 5: down, 6: fall, 7: dig left, 8: dig right
+    // 3d: 9: away from the viewer, 10: toward the viewer, 11: dig away, 12: dig toward
 
     private static final int ENEMY_MAX = Level.MAX_ENEMIES;
     private static final int HOLE_MAX = 30;
+    /** see {@link #chase} */
+    private static final int STRAIGHT = 3;
     private static final int H = Level.HEIGHT;
     /** the bottom row */
     private static final int YB = H - 1;
@@ -50,25 +59,34 @@ public final class Engine {
     /** the right most column */
     private final int xr;
 
-    private final byte[][] fg;
-    private final byte[][] bg;
+    private final int depth;
+    /** the farthest slice */
+    private final int zb;
+
+    /** [x][y][z] */
+    private final byte[][][] fg;
+    private final byte[][][] bg;
 
     private EngineListener listener = new EngineListener() {};
 
     // runner
-    private int runnerX, runnerY, runnerClockX, runnerClockY, runnerDir;
+    private int runnerX, runnerY, runnerZ, runnerClockX, runnerClockY, runnerClockZ, runnerDir;
     private int manStatus;
     private int fallCount;
     private int digCount;
-    private int digX = -1, digY = -1;
+    private int digX = -1, digY = -1, digZ = -1;
 
     // input
-    private int vectH, vectV, digFlg;
+    private int vectH, vectV, vectD, digFlg, digFlgD;
 
     // enemies
     private int enemyNum;
     private final int[] enemyX = new int[ENEMY_MAX];
     private final int[] enemyY = new int[ENEMY_MAX];
+    private final int[] enemyZ = new int[ENEMY_MAX];
+    private final int[] enemyClockZ = new int[ENEMY_MAX];
+    /** 3d: cells to go before changing the slice again */
+    private final int[] enemyStraight = new int[ENEMY_MAX];
     private final int[] enemyClockX = new int[ENEMY_MAX];
     private final int[] enemyClockY = new int[ENEMY_MAX];
     /** &gt; 0: trapped / reborn wait, &lt; 0: carrying gold */
@@ -81,6 +99,7 @@ public final class Engine {
     // holes
     private final int[] holeX = new int[HOLE_MAX];
     private final int[] holeY = new int[HOLE_MAX];
+    private final int[] holeZ = new int[HOLE_MAX];
     private final int[] holeClock = new int[HOLE_MAX];
 
     private int goldNum;
@@ -96,7 +115,7 @@ public final class Engine {
     private int x000, x003, birthXc;
 
     // search work
-    private int currentDir, currentDiff, currentX, currentY, searchXl, searchXr, dirc;
+    private int currentDir, currentDiff, currentX, currentY, currentZ, searchXl, searchXr, dirc;
 
     private static final byte[] TIMING_TBL = {
         0, 0, 0,
@@ -117,18 +136,26 @@ public final class Engine {
         7, 19, 11, 1, 17, 3, 23, 15
     };
 
+    /** 2d */
+    public Engine(Level level, int width, int seed, int timingOfs) {
+        this(level, width, 1, seed, timingOfs);
+    }
+
     /**
      * @param level will be fitted to the width
      * @param width 26 or 28
+     * @param depth number of slices, 1: 2d
      * @param seed pseudo random seed carried over levels (0 ~ 15)
      * @param timingOfs enemy speed offset 0 (normal) ~ 6 (fast)
      */
-    public Engine(Level level, int width, int seed, int timingOfs) {
+    public Engine(Level level, int width, int depth, int seed, int timingOfs) {
         this.width = width;
         this.xr = width - 1;
+        this.depth = Math.max(1, depth);
+        this.zb = this.depth - 1;
         this.timingOfs = Math.max(0, Math.min(6, timingOfs));
-        this.fg = new byte[width][H];
-        this.bg = new byte[width][H];
+        this.fg = new byte[width][H][this.depth];
+        this.bg = new byte[width][H][this.depth];
 
         Level l = level.fitTo(width);
 
@@ -144,11 +171,13 @@ public final class Engine {
                 case Tile.RUNNER -> {
                     runnerX = x;
                     runnerY = y;
+                    runnerZ = this.depth / 2;
                 }
                 case Tile.ENEMY -> {
                     if (enemyNum < ENEMY_MAX) {
                         enemyX[enemyNum] = x;
                         enemyY[enemyNum] = y;
+                        enemyZ[enemyNum] = sliceOf(x, y);
                         enemyNum++;
                     } else {
                         b = Tile.SPACE;
@@ -156,19 +185,27 @@ public final class Engine {
                 }
                 case Tile.GOLD -> goldNum++;
                 }
-                fg[x][y] = b;
+                switch (b) {
+                // in one slice only
+                case Tile.GOLD -> fg[x][y][sliceOf(x, y)] = b;
+                case Tile.ENEMY -> fg[x][y][sliceOf(x, y)] = b;
+                case Tile.RUNNER -> fg[x][y][runnerZ] = b;
+                default -> java.util.Arrays.fill(fg[x][y], b);
+                }
             }
         }
 
         // init_level
         for (int x = 0; x < width; x++) {
             for (int y = 0; y < H; y++) {
-                bg[x][y] = fg[x][y];
-                if (fg[x][y] == Tile.GOLD) {
-                    bg[x][y] = 0;
-                }
-                if (fg[x][y] == Tile.ENEMY || fg[x][y] == Tile.RUNNER) {
-                    fg[x][y] = 0;
+                for (int z = 0; z < this.depth; z++) {
+                    bg[x][y][z] = fg[x][y][z];
+                    if (fg[x][y][z] == Tile.GOLD) {
+                        bg[x][y][z] = 0;
+                    }
+                    if (fg[x][y][z] == Tile.ENEMY || fg[x][y][z] == Tile.RUNNER) {
+                        fg[x][y][z] = 0;
+                    }
                 }
             }
         }
@@ -176,10 +213,12 @@ public final class Engine {
         runnerDir = 1;
         runnerClockY = 2;
         runnerClockX = 2;
+        runnerClockZ = 2;
 
         for (int i = 0; i < ENEMY_MAX; i++) {
             enemyClockY[i] = 2;
             enemyClockX[i] = 2;
+            enemyClockZ[i] = 2;
             enemyClockG[i] = 0;
             enemyClockB[i] = 0;
             enemyDir[i] = 1;
@@ -193,6 +232,7 @@ public final class Engine {
             holeClock[i] = 0;
             holeY[i] = -1;
             holeX[i] = -1;
+            holeZ[i] = -1;
         }
 
         fallCount = 0;
@@ -205,6 +245,11 @@ public final class Engine {
         timingIniFlg = true;
     }
 
+    /** spreads gold and enemies over the slices, always the same for a level position */
+    private int sliceOf(int x, int y) {
+        return Math.floorMod((x * 73 + y * 151) * 0x9E3779B1 >>> 16, depth);
+    }
+
     public void setListener(EngineListener listener) {
         this.listener = listener;
     }
@@ -213,9 +258,11 @@ public final class Engine {
 
     public int width() { return width; }
 
-    public byte fg(int x, int y) { return getFG(x, y); }
+    public int depth() { return depth; }
 
-    public byte bg(int x, int y) { return getBG(x, y); }
+    public byte fg(int x, int y, int z) { return getFG(x, y, z); }
+
+    public byte bg(int x, int y, int z) { return getBG(x, y, z); }
 
     public int goldLeft() { return goldNum; }
 
@@ -223,21 +270,29 @@ public final class Engine {
 
     public int runnerX() { return runnerX; }
     public int runnerY() { return runnerY; }
+    public int runnerZ() { return runnerZ; }
     /** @return x in cell units, 0.0 = the left edge of the board, cell centers are x + 0.5 */
     public double runnerPosX() { return runnerX + 0.5 + (runnerClockX - 2) / 6.0; }
     /** @return y in cell units, 0.0 = the top edge, cell centers are y + 0.5 */
     public double runnerPosY() { return runnerY + 0.5 + (runnerClockY - 2) / 5.0; }
-    /** 1: stop, 2: left, 3: right, 4: up, 5: down, 6: fall, 7: dig left, 8: dig right */
+    /** @return z in cell units, 0.0 = the viewer side, cell centers are z + 0.5 */
+    public double runnerPosZ() { return runnerZ + 0.5 + (runnerClockZ - 2) / 6.0; }
+    /**
+     * 1: stop, 2: left, 3: right, 4: up, 5: down, 6: fall, 7: dig left, 8: dig right,
+     * 9: away from the viewer, 10: toward the viewer, 11: dig away, 12: dig toward
+     */
     public int runnerDir() { return runnerDir; }
     public boolean isDigging() { return manStatus == S_DIG; }
     public boolean isFalling() { return manStatus == S_FALL; }
     /** @return true when the runner hangs on a bar */
-    public boolean isHanging() { return getFG(runnerX, runnerY) == Tile.BAR && runnerClockY == 2; }
-    public boolean isClimbing() { return getFG(runnerX, runnerY) == Tile.LADDER; }
+    public boolean isHanging() { return getFG(runnerX, runnerY, runnerZ) == Tile.BAR && runnerClockY == 2; }
+    public boolean isClimbing() { return getFG(runnerX, runnerY, runnerZ) == Tile.LADDER; }
 
     public int enemyCount() { return enemyNum; }
     public double enemyPosX(int n) { return enemyX[n] + 0.5 + (enemyClockX[n] - 2) / 6.0; }
     public double enemyPosY(int n) { return enemyY[n] + 0.5 + (enemyClockY[n] - 2) / 5.0; }
+    public double enemyPosZ(int n) { return enemyZ[n] + 0.5 + (enemyClockZ[n] - 2) / 6.0; }
+    public int enemyZ(int n) { return enemyZ[n]; }
     public int enemyDir(int n) { return enemyDir[n]; }
     /** @return true while the enemy is (re)appearing, it should not be visible */
     public boolean isEnemyAppearing(int n) { return enemyClockB[n] != 0; }
@@ -255,12 +310,28 @@ public final class Engine {
      * @param dig -1: dig left, 0: none, 1: dig right
      */
     public void setInput(int h, int v, int dig) {
+        setInput(h, v, 0, dig, 0);
+    }
+
+    /**
+     * Sets the input, 3d.
+     *
+     * @param h -1: left, 0: none, 1: right
+     * @param v -1: down, 0: none, 1: up
+     * @param d -1: toward the viewer, 0: none, 1: away. used when h is 0 or blocked
+     * @param dig -1: dig left, 0: none, 1: dig right
+     * @param digD -1: dig toward the viewer, 0: none, 1: dig away. used when dig is 0
+     */
+    public void setInput(int h, int v, int d, int dig, int digD) {
         vectH = h;
         vectV = v;
+        vectD = d;
         digFlg = dig;
-        if (digFlg != 0) {
+        digFlgD = digD;
+        if (digFlg != 0 || digFlgD != 0) {
             vectH = 0;
             vectV = 0;
+            vectD = 0;
         }
     }
 
@@ -299,29 +370,29 @@ public final class Engine {
 
     // ---- layers
 
-    private byte getFG(int x, int y) {
-        return (x < 0 || x >= width || y < 0 || y >= H) ? 0 : fg[x][y];
+    private byte getFG(int x, int y, int z) {
+        return (x < 0 || x >= width || y < 0 || y >= H || z < 0 || z >= depth) ? 0 : fg[x][y][z];
     }
 
-    private void setFG(int x, int y, byte b) {
-        if (x >= 0 && x < width && y >= 0 && y < H) fg[x][y] = b;
+    private void setFG(int x, int y, int z, byte b) {
+        if (x >= 0 && x < width && y >= 0 && y < H && z >= 0 && z < depth) fg[x][y][z] = b;
     }
 
-    private byte FGr(int x, int y) { return getFG(x + 1, y); }
+    private byte FGr(int x, int y, int z) { return getFG(x + 1, y, z); }
 
-    private byte FGl(int x, int y) { return getFG(x - 1, y); }
+    private byte FGl(int x, int y, int z) { return getFG(x - 1, y, z); }
 
-    private byte getBG(int x, int y) {
-        return (x < 0 || x >= width || y < 0 || y >= H) ? 0 : bg[x][y];
+    private byte getBG(int x, int y, int z) {
+        return (x < 0 || x >= width || y < 0 || y >= H || z < 0 || z >= depth) ? 0 : bg[x][y][z];
     }
 
-    private void setBG(int x, int y, byte b) {
-        if (x >= 0 && x < width && y >= 0 && y < H) bg[x][y] = b;
+    private void setBG(int x, int y, int z, byte b) {
+        if (x >= 0 && x < width && y >= 0 && y < H && z >= 0 && z < depth) bg[x][y][z] = b;
     }
 
-    private byte BGr(int x, int y) { return getBG(x + 1, y); }
+    private byte BGr(int x, int y, int z) { return getBG(x + 1, y, z); }
 
-    private byte BGl(int x, int y) { return getBG(x - 1, y); }
+    private byte BGl(int x, int y, int z) { return getBG(x - 1, y, z); }
 
     private void addScore(int points) {
         listener.score(points);
@@ -339,14 +410,15 @@ public final class Engine {
                 return;
             }
 
-            listener.digCanceled(digX, digY);
+            listener.digCanceled(digX, digY, digZ);
             digX = -1;
             digY = -1;
+            digZ = -1;
             digCount = 0;
             manStatus = S_STOP;
         }
 
-        b1 = getFG(runnerX, runnerY);
+        b1 = getFG(runnerX, runnerY, runnerZ);
 
         if (b1 == 3 || (b1 == 4 && runnerClockY == 2)) {
             manStatus = S_STOP;
@@ -354,11 +426,11 @@ public final class Engine {
             manStatus = S_FALL;
         } else {
             if (runnerY < YB) {
-                b2 = getBG(runnerX, runnerY + 1);
+                b2 = getBG(runnerX, runnerY + 1, runnerZ);
                 if (b2 == 0) {
-                    if (fallCount != 0 || enemyDroppingInto(runnerX, runnerY + 1) >= 0) {
+                    if (fallCount != 0 || enemyDroppingInto(runnerX, runnerY + 1, runnerZ) >= 0) {
                         // an enemy dropping into the hole below works as a floor (as an enemy in a hole does)
-                        if (fallCount == 0 && runnerDir == 3) {
+                        if (fallCount == 0 && (runnerDir == 3 || runnerDir == 9)) {
                             fallCount = 4;
                         }
                         manStatus = S_STOP;
@@ -369,7 +441,7 @@ public final class Engine {
                     manStatus = S_STOP;
                 } else if (b2 == 8) {
                     manStatus = S_STOP;
-                    if (runnerDir == 3) {
+                    if (runnerDir == 3 || runnerDir == 9) {
                         fallCount = 4;
                     } else {
                         fallCount = 0;
@@ -391,15 +463,15 @@ public final class Engine {
         }
 
         if (vectV == 1) { // up
-            if (b1 == 3 || (runnerClockY > 2 && getFG(runnerX, runnerY + 1) == 3)) {
-                b2 = getBG(runnerX, runnerY - 1);
+            if (b1 == 3 || (runnerClockY > 2 && getFG(runnerX, runnerY + 1, runnerZ) == 3)) {
+                b2 = getBG(runnerX, runnerY - 1, runnerZ);
                 if (runnerClockY > 2 || (runnerY != 0 && b2 != 1 && b2 != 2 && b2 != 5)) {
                     runnerPattern(4);
                     return;
                 }
             }
         } else if (vectV == -1) { // down
-            b2 = getBG(runnerX, runnerY + 1);
+            b2 = getBG(runnerX, runnerY + 1, runnerZ);
             if (runnerClockY < 2 || (runnerY != YB && b2 != 1 && b2 != 2)) {
                 runnerPattern(5);
                 return;
@@ -420,17 +492,39 @@ public final class Engine {
                 digBlock();
                 return;
             }
+        } else if (digFlgD != 0) { // dig away, toward
+            int d = digFlgD > 0 ? 11 : 12;
+            if (isDug(d)) {
+                manStatus = S_DIG;
+                digCount = 0;
+                runnerPattern(d);
+                digBlock();
+                return;
+            }
         }
         if (vectH == -1) { // left
-            b2 = BGl(runnerX, runnerY);
+            b2 = BGl(runnerX, runnerY, runnerZ);
             if (runnerClockX >= 2 || (runnerX != 0 && b2 != 1 && b2 != 2 && b2 != 5)) {
                 runnerPattern(2);
                 return;
             }
         } else if (vectH == 1) { // right
-            b2 = BGr(runnerX, runnerY);
+            b2 = BGr(runnerX, runnerY, runnerZ);
             if (runnerClockX < 2 || (runnerX != xr && b2 != 1 && b2 != 2 && b2 != 5)) {
                 runnerPattern(3);
+                return;
+            }
+        }
+        if (vectD == 1) { // away
+            b2 = getBG(runnerX, runnerY, runnerZ + 1);
+            if (runnerClockZ < 2 || (runnerZ != zb && b2 != 1 && b2 != 2 && b2 != 5)) {
+                runnerPattern(9);
+                return;
+            }
+        } else if (vectD == -1) { // toward
+            b2 = getBG(runnerX, runnerY, runnerZ - 1);
+            if (runnerClockZ > 2 || (runnerZ != 0 && b2 != 1 && b2 != 2 && b2 != 5)) {
+                runnerPattern(10);
                 return;
             }
         }
@@ -439,32 +533,22 @@ public final class Engine {
     }
 
     private void runnerPattern(int d) {
+        // back to the center of the other axes
         int h = 0;
         int v = 0;
+        int w = 0;
 
-        switch (d) {
-        case 4, 5, 6, 7, 8:
-            if (runnerClockX > 2) {
-                h = -1;
-            } else if (runnerClockX < 2) {
-                h = 1;
-            }
-            if (d < 7) {
-                break;
-            }
-            // fall through
-        case 2, 3:
-            if (runnerClockY > 2) {
-                v = 1;
-            } else if (runnerClockY < 2) {
-                v = -1;
-            }
-            break;
-        default:
-            break;
+        if (d >= 4) {
+            h = Integer.signum(2 - runnerClockX);
+        }
+        if (d == 2 || d == 3 || d >= 7) {
+            v = Integer.signum(runnerClockY - 2);
+        }
+        if (d != 1 && d != 9 && d != 10) {
+            w = Integer.signum(2 - runnerClockZ);
         }
 
-        byte b = getFG(runnerX, runnerY);
+        byte b = getFG(runnerX, runnerY, runnerZ);
 
         if (d == 4 || v == 1) {
             if (runnerClockY != 0) {
@@ -473,7 +557,7 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(runnerX, runnerY, b);
+                setBG(runnerX, runnerY, runnerZ, b);
                 runnerY--;
                 runnerClockY = 4;
             }
@@ -486,7 +570,7 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(runnerX, runnerY, b);
+                setBG(runnerX, runnerY, runnerZ, b);
                 runnerY++;
                 runnerClockY = 0;
             }
@@ -497,7 +581,7 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(runnerX, runnerY, b);
+                setBG(runnerX, runnerY, runnerZ, b);
                 runnerX--;
                 runnerClockX = 5;
             } else {
@@ -509,7 +593,7 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(runnerX, runnerY, b);
+                setBG(runnerX, runnerY, runnerZ, b);
                 runnerX++;
                 runnerClockX = 0;
             } else {
@@ -517,12 +601,37 @@ public final class Engine {
             }
         }
 
-        setBG(runnerX, runnerY, Tile.RUNNER);
+        if (d == 10 || w == -1) {
+            if (runnerClockZ <= 0) {
+                if (b == 1) {
+                    b = 0;
+                }
+                setBG(runnerX, runnerY, runnerZ, b);
+                runnerZ--;
+                runnerClockZ = 5;
+            } else {
+                runnerClockZ--;
+            }
+        }
+        if (d == 9 || w == 1) {
+            if (runnerClockZ >= 5) {
+                if (b == 1) {
+                    b = 0;
+                }
+                setBG(runnerX, runnerY, runnerZ, b);
+                runnerZ++;
+                runnerClockZ = 0;
+            } else {
+                runnerClockZ++;
+            }
+        }
 
-        if (b == 7 && runnerClockX == 2 && runnerClockY == 2) {
+        setBG(runnerX, runnerY, runnerZ, Tile.RUNNER);
+
+        if (b == 7 && runnerClockX == 2 && runnerClockY == 2 && runnerClockZ == 2) {
             goldNum--;
-            setFG(runnerX, runnerY, (byte) 0);
-            listener.goldCollected(runnerX, runnerY);
+            setFG(runnerX, runnerY, runnerZ, (byte) 0);
+            listener.goldCollected(runnerX, runnerY, runnerZ);
             addScore(250);
         }
 
@@ -537,15 +646,15 @@ public final class Engine {
     }
 
     /**
-     * @return the enemy falling into the dug hole at (x, y), still partly above it, or -1
+     * @return the enemy falling into the dug hole at (x, y, z), still partly above it, or -1
      */
-    private int enemyDroppingInto(int x, int y) {
-        if (getFG(x, y) != Tile.BRICK || getBG(x, y) == Tile.BRICK) {
+    private int enemyDroppingInto(int x, int y, int z) {
+        if (getFG(x, y, z) != Tile.BRICK || getBG(x, y, z) == Tile.BRICK) {
             return -1;
         }
-        byte above = getFG(x, y - 1);
+        byte above = getFG(x, y - 1, z);
         for (int n = 0; n < enemyNum; n++) {
-            if (enemyClockB[n] != 0 || enemyX[n] != x || enemyClockG[n] > 0) {
+            if (enemyClockB[n] != 0 || enemyX[n] != x || enemyZ[n] != z || enemyClockG[n] > 0) {
                 continue;
             }
             if (enemyY[n] == y && enemyDir[n] == 6) {
@@ -562,7 +671,7 @@ public final class Engine {
 
     /** the runner walks over the head of an enemy dropping into a hole, it does not touch him */
     private boolean droppingUnderRunner(int n) {
-        return runnerClockY == 2 && enemyDroppingInto(enemyX[n], runnerY + 1) == n;
+        return runnerClockY == 2 && enemyDroppingInto(enemyX[n], runnerY + 1, enemyZ[n]) == n;
     }
 
     private boolean touches(int n) {
@@ -571,7 +680,13 @@ public final class Engine {
         }
         int tx = Math.abs((enemyX[n] - runnerX) * 6 + enemyClockX[n] - runnerClockX);
         int ty = Math.abs((enemyY[n] - runnerY) * 5 + enemyClockY[n] - runnerClockY);
-        return tx < 3 && ty < 3;
+        int tz = Math.abs((enemyZ[n] - runnerZ) * 6 + enemyClockZ[n] - runnerClockZ);
+        if (tx < 3 && ty < 3 && tz < 3) {
+            return true;
+        }
+        // moving along one axis centers the other one, so an enemy could never reach the runner at a cell corner
+        return depth > 1 && ty < 3 && tx <= 3 && tz <= 3
+                && enemyX[n] == runnerX && enemyY[n] == runnerY && enemyZ[n] == runnerZ;
     }
 
     private boolean isDug(int d) {
@@ -579,19 +694,29 @@ public final class Engine {
 
         if (d == 7) {
             if (runnerY < YB && runnerX > 0) {
-                if (BGl(runnerX, runnerY + 1) == 1) {
-                    b = BGl(runnerX, runnerY);
+                if (BGl(runnerX, runnerY + 1, runnerZ) == 1) {
+                    b = BGl(runnerX, runnerY, runnerZ);
                     if (b == 0 || (b == 6 && hideFlg)) {
-                        return FGl(runnerX, runnerY) != 7;
+                        return FGl(runnerX, runnerY, runnerZ) != 7;
                     }
                 }
             }
         } else if (d == 8) {
             if (runnerY < YB && runnerX < xr) {
-                if (BGr(runnerX, runnerY + 1) == 1) {
-                    b = BGr(runnerX, runnerY);
+                if (BGr(runnerX, runnerY + 1, runnerZ) == 1) {
+                    b = BGr(runnerX, runnerY, runnerZ);
                     if (b == 0 || (b == 6 && hideFlg)) {
-                        return FGr(runnerX, runnerY) != 7;
+                        return FGr(runnerX, runnerY, runnerZ) != 7;
+                    }
+                }
+            }
+        } else if (d == 11 || d == 12) {
+            int z = d == 11 ? runnerZ + 1 : runnerZ - 1;
+            if (runnerY < YB && z >= 0 && z < depth) {
+                if (getBG(runnerX, runnerY + 1, z) == 1) {
+                    b = getBG(runnerX, runnerY, z);
+                    if (b == 0 || (b == 6 && hideFlg)) {
+                        return getFG(runnerX, runnerY, z) != 7;
                     }
                 }
             }
@@ -601,13 +726,15 @@ public final class Engine {
     }
 
     private void digBlock() {
-        int x = runnerDir == 7 ? runnerX - 1 : runnerX + 1;
+        int x = runnerX + (runnerDir == 7 ? -1 : runnerDir == 8 ? 1 : 0);
+        int z = runnerZ + (runnerDir == 12 ? -1 : runnerDir == 11 ? 1 : 0);
 
         if (digCount == 12) {
-            setBG(x, runnerY + 1, (byte) 0);
+            setBG(x, runnerY + 1, z, (byte) 0);
             manStatus = S_NONE;
             digX = -1;
             digY = -1;
+            digZ = -1;
 
             int i;
             for (i = 0; i < HOLE_MAX; i++) {
@@ -618,15 +745,17 @@ public final class Engine {
             if (i < HOLE_MAX) {
                 holeX[i] = x;
                 holeY[i] = runnerY + 1;
+                holeZ[i] = z;
                 holeClock[i] = 202;
             }
-            listener.dug(x, runnerY + 1);
+            listener.dug(x, runnerY + 1, z);
             return;
         }
 
         digX = x;
         digY = runnerY + 1;
-        listener.digging(digX, digY, digCount);
+        digZ = z;
+        listener.digging(digX, digY, digZ, digCount);
         digCount++;
     }
 
@@ -644,9 +773,9 @@ public final class Engine {
                 if (holeClock[i] == 0) {
                     reliveBlock(i);
                 } else if (holeClock[i] == 20) {
-                    listener.holeClosing(holeX[i], holeY[i], 1);
+                    listener.holeClosing(holeX[i], holeY[i], holeZ[i], 1);
                 } else if (holeClock[i] == 10) {
-                    listener.holeClosing(holeX[i], holeY[i], 2);
+                    listener.holeClosing(holeX[i], holeY[i], holeZ[i], 2);
                 }
             }
         }
@@ -655,10 +784,12 @@ public final class Engine {
     private void showBlock() {
         for (int y = 0; y < H; y++) {
             for (int x = 0; x < width; x++) {
-                if (getFG(x, y) == 6) {
-                    setFG(x, y, (byte) 3);
-                    if (getBG(x, y) != 8) {
-                        setBG(x, y, (byte) 3);
+                for (int z = 0; z < depth; z++) {
+                    if (getFG(x, y, z) == 6) {
+                        setFG(x, y, z, (byte) 3);
+                        if (getBG(x, y, z) != 8) {
+                            setBG(x, y, z, (byte) 3);
+                        }
                     }
                 }
             }
@@ -670,32 +801,33 @@ public final class Engine {
     private void reliveBlock(int n) {
         int x = holeX[n];
         int y = holeY[n];
+        int z = holeZ[n];
 
-        int b = getBG(x, y);
+        int b = getBG(x, y, z);
 
         if (b != 0) {
             if (b == 9) {
                 manStatus = S_DIE;
-                setBG(x, y, (byte) 1);
-                listener.holeClosed(x, y);
+                setBG(x, y, z, (byte) 1);
+                listener.holeClosed(x, y, z);
             } else if (b == 8) {
-                setFG(x, y, (byte) 1);
-                setBG(x, y, (byte) 1);
-                listener.holeClosed(x, y);
+                setFG(x, y, z, (byte) 1);
+                setBG(x, y, z, (byte) 1);
+                listener.holeClosed(x, y, z);
 
                 for (int i = 0; i < enemyNum; i++) {
-                    if (enemyX[i] == x && enemyY[i] == y) {
+                    if (enemyX[i] == x && enemyY[i] == y && enemyZ[i] == z) {
                         if (enemyClockG[i] < 0) {
                             goldNum--;
                         }
 
-                        listener.enemyKilled(i, x, y);
+                        listener.enemyKilled(i, x, y, z);
 
                         int ty = 1;
                         int tx;
                         x000 = tx = enemyBirthX();
 
-                        while (getFG(tx, ty) != 0) {
+                        while (getFG(tx, ty, z) != 0) {
                             tx = enemyBirthX();
                             if (tx == x000) {
                                 ty++;
@@ -711,6 +843,7 @@ public final class Engine {
                         enemyY[i] = ty;
                         enemyClockY[i] = 2;
                         enemyClockX[i] = 2;
+                        enemyClockZ[i] = 2;
                         enemyClockG[i] = 127;
                         listener.enemyReborn(i);
                         addScore(75);
@@ -720,12 +853,12 @@ public final class Engine {
                 goldNum--;
             } else {
                 // something else is there (e.g. a revealed ladder), just restore
-                setBG(x, y, (byte) 1);
-                listener.holeClosed(x, y);
+                setBG(x, y, z, (byte) 1);
+                listener.holeClosed(x, y, z);
             }
         } else {
-            setBG(x, y, (byte) 1);
-            listener.holeClosed(x, y);
+            setBG(x, y, z, (byte) 1);
+            listener.holeClosed(x, y, z);
         }
     }
 
@@ -748,10 +881,10 @@ public final class Engine {
                 enemyClockG[i] = 127;
                 enemyClockB[i]--;
                 if (enemyClockB[i] == 0) {
-                    if (getBG(enemyX[i], enemyY[i]) != 0) {
+                    if (getBG(enemyX[i], enemyY[i], enemyZ[i]) != 0) {
                         enemyClockB[i]++;
                     } else {
-                        setBG(enemyX[i], enemyY[i], (byte) 8);
+                        setBG(enemyX[i], enemyY[i], enemyZ[i], (byte) 8);
                         enemyClockG[i] = 0;
                         listener.enemyAppeared(i);
                     }
@@ -763,16 +896,17 @@ public final class Engine {
     private void lostGold(int n) {
         int y = enemyY[n];
         int x = enemyX[n];
+        int z = enemyZ[n];
 
         if (enemyClockG[n] < 0) {
             enemyClockG[n]++;
 
             if (enemyClockG[n] == 0) {
-                if (getFG(x, y) == 0) {
-                    int b = getFG(x, y + 1);
+                if (getFG(x, y, z) == 0) {
+                    int b = getFG(x, y + 1, z);
                     if (y == YB || b == 1 || b == 2 || b == 3) {
-                        setFG(x, y, (byte) 7);
-                        listener.goldDropped(x, y);
+                        setFG(x, y, z, (byte) 7);
+                        listener.goldDropped(x, y, z);
                     } else {
                         enemyClockG[n]--;
                     }
@@ -810,13 +944,13 @@ public final class Engine {
                             }
                         } else if (enemyClockG[current] == 0) {
                             if (enemyDir[current] == 1) {
-                                if (getFG(enemyX[current], enemyY[current]) == 1) {
+                                if (getFG(enemyX[current], enemyY[current], enemyZ[current]) == 1) {
                                     enemyClockG[current] = 7;
                                 }
                             }
-                            enemyPattern(current, runnerSearch(current));
+                            enemyPattern(current, chase(current));
                         } else {
-                            enemyPattern(current, runnerSearch(current));
+                            enemyPattern(current, chase(current));
                         }
                     } else {
                         if (enemyClockB[current] != 0) {
@@ -829,7 +963,7 @@ public final class Engine {
                         enemyPattern(current, 1);
                     }
                 } else {
-                    enemyPattern(current, runnerSearch(current));
+                    enemyPattern(current, chase(current));
                 }
 
                 if (manStatus == S_DIE) {
@@ -839,9 +973,10 @@ public final class Engine {
                 if (enemyDir[current] == 6) {
                     int x = enemyX[current];
                     int y = enemyY[current];
+                    int z = enemyZ[current];
 
                     if (enemyClockY[current] == 2) {
-                        if (getFG(x, y) == 1) {
+                        if (getFG(x, y, z) == 1) {
                             if (enemyClockG[current] <= 0) {
                                 if (enemyClockG[current] < 0) {
                                     goldNum--;
@@ -852,17 +987,17 @@ public final class Engine {
                             }
                         }
                     } else if (enemyClockY[current] == 0) {
-                        if (y == runnerY && x == runnerX) {
+                        if (y == runnerY && x == runnerX && z == runnerZ) {
                             manStatus = S_DIE;
                             return;
                         }
-                        if (getFG(x, y) == 1) {
+                        if (getFG(x, y, z) == 1) {
                             if (enemyClockG[current] < 0) {
                                 enemyClockG[current] = 0;
 
-                                if (getFG(x, y - 1) == 0) {
-                                    setFG(x, y - 1, (byte) 7);
-                                    listener.goldDropped(x, y - 1);
+                                if (getFG(x, y - 1, z) == 0) {
+                                    setFG(x, y - 1, z, (byte) 7);
+                                    listener.goldDropped(x, y - 1, z);
                                 } else {
                                     goldNum--;
                                 }
@@ -886,64 +1021,32 @@ public final class Engine {
 
         int h = 0;
         int v = 0;
+        int w = 0;
 
         int cy = enemyClockY[n];
         int cx = enemyClockX[n];
+        int cz = enemyClockZ[n];
 
         int y = enemyY[n];
         int x = enemyX[n];
+        int z = enemyZ[n];
 
-        if (d == 5 || d == 4 || d == 6) {
-            if (d == 5 || d == 6) {
-                if (cy >= 2) {
-                    b = getBG(x, y + 1);
-                    if (y >= YB || b == 1 || b == 2 || b == 8) {
-                        d = 1;
-                    }
-                }
-            } else {
-                if (cy <= 2) {
-                    b = getBG(x, y - 1);
-                    if (y <= 0 || b == 1 || b == 2 || b == 8 || b == 5) {
-                        d = 1;
-                    }
-                }
-            }
-
-            if (d != 1) {
-                if (cx > 2) {
-                    h = -1;
-                } else if (cx < 2) {
-                    h = 1;
-                }
-            }
-        } else if (d == 3 || d == 2) {
-            if (d == 2) {
-                if (cx <= 1) {
-                    b = BGl(x, y);
-                    if (x <= 0 || b == 1 || b == 8 || b == 2 || FGl(x, y) == 5) {
-                        d = 1;
-                    }
-                }
-            } else {
-                if (cx >= 3) {
-                    b = BGr(x, y);
-                    if (x >= xr || b == 1 || b == 8 || b == 2 || FGr(x, y) == 5) {
-                        d = 1;
-                    }
-                }
-            }
-
-            if (d != 1) {
-                if (cy > 2) {
-                    v = 1;
-                } else if (cy < 2) {
-                    v = -1;
-                }
-            }
+        if (isEnemyBlocked(n, d)) {
+            d = 1;
         }
 
-        b = getFG(x, y);
+        // back to the center of the other axes
+        if (d == 4 || d == 5 || d == 6 || d == 9 || d == 10) {
+            h = Integer.signum(2 - cx);
+        }
+        if (d == 2 || d == 3 || d == 9 || d == 10) {
+            v = Integer.signum(cy - 2);
+        }
+        if (d >= 2 && d <= 6) {
+            w = Integer.signum(2 - cz);
+        }
+
+        b = getFG(x, y, z);
 
         if (d == 4 || v == 1) {
             if (cy != 0) {
@@ -954,10 +1057,10 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(x, y, b);
+                setBG(x, y, z, b);
                 enemyY[n]--;
                 y = enemyY[n];
-                setBG(x, y, (byte) 8);
+                setBG(x, y, z, (byte) 8);
             }
         }
 
@@ -972,10 +1075,10 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(x, y, b);
+                setBG(x, y, z, b);
                 enemyY[n]++;
                 y = enemyY[n];
-                setBG(x, y, (byte) 8);
+                setBG(x, y, z, (byte) 8);
             }
         }
 
@@ -986,10 +1089,10 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(x, y, b);
+                setBG(x, y, z, b);
                 enemyX[n]--;
                 x = enemyX[n];
-                setBG(x, y, (byte) 8);
+                setBG(x, y, z, (byte) 8);
             } else {
                 enemyClockX[n]--;
             }
@@ -1002,23 +1105,56 @@ public final class Engine {
                 if (b == 1) {
                     b = 0;
                 }
-                setBG(x, y, b);
+                setBG(x, y, z, b);
                 enemyX[n]++;
                 x = enemyX[n];
-                setBG(x, y, (byte) 8);
+                setBG(x, y, z, (byte) 8);
             } else {
                 enemyClockX[n]++;
             }
         }
 
+        if (d == 10 || w == -1) {
+            if (cz <= 0) {
+                enemyClockZ[n] = 5;
+                lostGold(n);
+                if (b == 1) {
+                    b = 0;
+                }
+                setBG(x, y, z, b);
+                enemyZ[n]--;
+                z = enemyZ[n];
+                setBG(x, y, z, (byte) 8);
+            } else {
+                enemyClockZ[n]--;
+            }
+        }
+
+        if (d == 9 || w == 1) {
+            if (cz >= 5) {
+                enemyClockZ[n] = 0;
+                lostGold(n);
+                if (b == 1) {
+                    b = 0;
+                }
+                setBG(x, y, z, b);
+                enemyZ[n]++;
+                z = enemyZ[n];
+                setBG(x, y, z, (byte) 8);
+            } else {
+                enemyClockZ[n]++;
+            }
+        }
+
         cx = enemyClockX[n];
         cy = enemyClockY[n];
+        cz = enemyClockZ[n];
 
-        if (b == 7 && cx == 2 && cy == 2) {
+        if (b == 7 && cx == 2 && cy == 2 && cz == 2) {
             if (enemyClockG[n] >= 0 && x003 < 14) {
                 enemyClockG[n] = -25 - x003;
-                setFG(x, y, (byte) 0);
-                listener.enemyTookGold(n, x, y);
+                setFG(x, y, z, (byte) 0);
+                listener.enemyTookGold(n, x, y, z);
             }
         }
 
@@ -1029,13 +1165,86 @@ public final class Engine {
         enemyDir[n] = d;
     }
 
+    /** @return true when the enemy cannot move to the direction */
+    private boolean isEnemyBlocked(int n, int d) {
+        int x = enemyX[n];
+        int y = enemyY[n];
+        int z = enemyZ[n];
+        byte b;
+
+        switch (d) {
+        case 2:
+            b = BGl(x, y, z);
+            return enemyClockX[n] <= 1 && (x <= 0 || b == 1 || b == 8 || b == 2 || FGl(x, y, z) == 5);
+        case 3:
+            b = BGr(x, y, z);
+            return enemyClockX[n] >= 3 && (x >= xr || b == 1 || b == 8 || b == 2 || FGr(x, y, z) == 5);
+        case 4:
+            b = getBG(x, y - 1, z);
+            return enemyClockY[n] <= 2 && (y <= 0 || b == 1 || b == 2 || b == 8 || b == 5);
+        case 5, 6:
+            b = getBG(x, y + 1, z);
+            return enemyClockY[n] >= 2 && (y >= YB || b == 1 || b == 2 || b == 8);
+        case 9:
+            b = getBG(x, y, z + 1);
+            return enemyClockZ[n] >= 3 && (z >= zb || b == 1 || b == 8 || b == 2 || getFG(x, y, z + 1) == 5);
+        case 10:
+            b = getBG(x, y, z - 1);
+            return enemyClockZ[n] <= 1 && (z <= 0 || b == 1 || b == 8 || b == 2 || getFG(x, y, z - 1) == 5);
+        default:
+            return false;
+        }
+    }
+
+    /**
+     * 3d enemy ai: {@link #runnerSearch} works in the slice of the enemy, this decides when to change the slice.
+     * the enemy enters the slice of the runner first and then comes straight along it, so he can be trapped by digging
+     * as in 2d. after that he keeps going for {@link #STRAIGHT} cells before following the runner to another slice,
+     * otherwise stepping back and forth in depth would hold him off forever.
+     */
+    private int chase(int n) {
+        int d = runnerSearch(n);
+        int dz = runnerZ - enemyZ[n];
+        if (dz == 0) {
+            enemyStraight[n] = STRAIGHT;
+            return d;
+        }
+        if (d == 6) {
+            return d;
+        }
+        if (enemyClockG[n] > 0 && getFG(enemyX[n], enemyY[n], enemyZ[n]) == 1) {
+            return d; // climbing out of a hole
+        }
+        int toward = dz > 0 ? 9 : 10;
+        if (isEnemyBlocked(n, toward)) {
+            return d;
+        }
+        if (d == 1 || isEnemyBlocked(n, d)) {
+            return toward;
+        }
+        // do not change the axis between two cells
+        if (enemyClockZ[n] != 2) {
+            return toward;
+        }
+        if (enemyClockX[n] != 2 || enemyClockY[n] != 2) {
+            return d;
+        }
+        // in the center of a cell
+        if (enemyStraight[n] > 0 && (enemyX[n] != runnerX || enemyY[n] != runnerY)) {
+            enemyStraight[n]--;
+            return d;
+        }
+        return toward;
+    }
+
     private int runnerSearch(int n) {
         byte b1;
 
         int x = enemyX[n];
         int y = enemyY[n];
+        int z = enemyZ[n];
 
-        byte b2 = getFG(x, y);
+        byte b2 = getFG(x, y, z);
 
         if (enemyClockG[n] > 0) {
             if (b2 == 1) {
@@ -1048,7 +1257,7 @@ public final class Engine {
                         return 6;
                     }
                     if (y < YB) {
-                        b1 = getBG(x, y + 1);
+                        b1 = getBG(x, y + 1, z);
                         if (b1 == 0 || b1 == 9) {
                             return 6;
                         }
@@ -1063,12 +1272,12 @@ public final class Engine {
         if (y == runnerY) {
             while (x != runnerX) {
                 if (y < YB) {
-                    b1 = getFG(x, y + 1);
+                    b1 = getFG(x, y + 1, z);
                 } else {
                     b1 = 2;
                 }
 
-                b2 = getFG(x, y);
+                b2 = getFG(x, y, z);
 
                 if (b2 != 3 && b2 != 4 && b1 != 2 && b1 != 3 && b1 != 1 && b1 != 8) {
                     break;
@@ -1106,9 +1315,10 @@ public final class Engine {
         currentDiff = 255;
         currentX = x;
         currentY = y;
+        currentZ = enemyZ[n];
 
         while (x > 0) {
-            b1 = BGl(x, y);
+            b1 = BGl(x, y, currentZ);
             if (b1 == 1 || b1 == 2) {
                 break;
             }
@@ -1116,7 +1326,7 @@ public final class Engine {
                 x--;
                 continue;
             }
-            b2 = FGl(x, y + 1);
+            b2 = FGl(x, y + 1, currentZ);
             if (b2 == 1 || b2 == 2) {
                 x--;
                 continue;
@@ -1133,7 +1343,7 @@ public final class Engine {
         x = currentX;
 
         while (x < xr) {
-            b1 = BGr(x, y);
+            b1 = BGr(x, y, currentZ);
             if (b1 == 1 || b1 == 2) {
                 break;
             }
@@ -1141,7 +1351,7 @@ public final class Engine {
                 x++;
                 continue;
             }
-            b2 = FGr(x, y + 1);
+            b2 = FGr(x, y + 1, currentZ);
             if (b2 == 1 || b2 == 2) {
                 x++;
                 continue;
@@ -1158,13 +1368,13 @@ public final class Engine {
         dirc = 5;
         x = currentX;
 
-        b2 = getFG(x, y + 1);
+        b2 = getFG(x, y + 1, currentZ);
         if (y < YB && b2 != 1 && b2 != 2) {
             searchLower(x);
         }
 
         dirc = 4;
-        if (getFG(x, y) == 3) {
+        if (getFG(x, y, currentZ) == 3) {
             searchUpper(x);
         }
 
@@ -1180,12 +1390,12 @@ public final class Engine {
                 x = searchXr;
             }
 
-            b2 = getFG(x, y + 1);
+            b2 = getFG(x, y + 1, currentZ);
             if (y < YB && b2 != 1 && b2 != 2) {
                 searchLower(x);
             }
 
-            if (getFG(x, y) == 3) {
+            if (getFG(x, y, currentZ) == 3) {
                 searchUpper(x);
             }
 
@@ -1204,23 +1414,23 @@ public final class Engine {
         int y = currentY;
 
         while (y < YB) {
-            int b = getFG(x, y + 1);
+            int b = getFG(x, y + 1, currentZ);
             if (b == 1 || b == 2) {
                 break;
             }
 
-            if (getFG(x, y) != 0) {
+            if (getFG(x, y, currentZ) != 0) {
                 if (x > 0) {
-                    b = FGl(x, y + 1);
-                    if (b == 1 || b == 3 || b == 2 || FGl(x, y) == 4) {
+                    b = FGl(x, y + 1, currentZ);
+                    if (b == 1 || b == 3 || b == 2 || FGl(x, y, currentZ) == 4) {
                         if (y >= runnerY) {
                             break;
                         }
                     }
                 }
                 if (x < xr) {
-                    b = FGr(x, y + 1);
-                    if (b == 1 || b == 3 || b == 2 || FGr(x, y) == 4) {
+                    b = FGr(x, y + 1, currentZ);
+                    if (b == 1 || b == 3 || b == 2 || FGr(x, y, currentZ) == 4) {
                         if (y >= runnerY) {
                             break;
                         }
@@ -1244,23 +1454,23 @@ public final class Engine {
         int y = currentY;
 
         while (y > 0) {
-            if (getFG(x, y) != 3) {
+            if (getFG(x, y, currentZ) != 3) {
                 break;
             }
 
             y--;
 
             if (x > 0) {
-                b = FGl(x, y - 1);
-                if (b == 1 || b == 2 || b == 3 || FGl(x, y) == 4) {
+                b = FGl(x, y - 1, currentZ);
+                if (b == 1 || b == 2 || b == 3 || FGl(x, y, currentZ) == 4) {
                     if (y <= runnerY) {
                         break;
                     }
                 }
             }
             if (x < xr) {
-                b = FGr(x, y - 1);
-                if (b == 1 || b == 2 || b == 3 || FGr(x, y) == 4) {
+                b = FGr(x, y - 1, currentZ);
+                if (b == 1 || b == 2 || b == 3 || FGr(x, y, currentZ) == 4) {
                     if (y <= runnerY) {
                         break;
                     }
@@ -1286,20 +1496,21 @@ public final class Engine {
         }
     }
 
-    /** debug dump */
+    /** debug dump, the slice of the runner */
     public String dump() {
         StringBuilder sb = new StringBuilder();
         for (int y = 0; y < H; y++) {
             for (int x = 0; x < width; x++) {
-                char c = Tile.toChar(fg[x][y]);
-                if (fg[x][y] == Tile.BRICK && bg[x][y] != Tile.BRICK) {
+                byte f = fg[x][y][runnerZ];
+                char c = Tile.toChar(f);
+                if (f == Tile.BRICK && bg[x][y][runnerZ] != Tile.BRICK) {
                     c = '.';
                 }
                 if (x == runnerX && y == runnerY) {
                     c = '&';
                 }
                 for (int i = 0; i < enemyNum; i++) {
-                    if (enemyX[i] == x && enemyY[i] == y && enemyClockB[i] == 0) {
+                    if (enemyX[i] == x && enemyY[i] == y && enemyZ[i] == runnerZ && enemyClockB[i] == 0) {
                         c = '0';
                     }
                 }

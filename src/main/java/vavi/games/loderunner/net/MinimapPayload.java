@@ -18,10 +18,10 @@ import static vavi.games.loderunner.LodeRunnerMod.id;
  *
  * @param width  board width in cells, 0: no mini map
  * @param tiles  {@code width * 16} visible tiles ({@link vavi.games.loderunner.engine.Tile} codes, x major),
- *               empty when unchanged since the last payload
+ *               in 3d the slice of the runner plus {@link #GOLD_OTHER_SLICE}, empty when unchanged since the last payload
  * @param runner runner x, y in cell units (cell centers are n + 0.5)
  * @param enemies x, y pairs in cell units
- * @param enemyFlags {@link #CARRYING_GOLD}, {@link #TRAPPED}, {@link #APPEARING} per enemy
+ * @param enemyFlags {@link #CARRYING_GOLD}, {@link #TRAPPED}, {@link #APPEARING}, {@link #OTHER_SLICE} per enemy
  *
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
  * @version 0.00 2026-11-26 nsano initial version <br>
@@ -31,6 +31,11 @@ public record MinimapPayload(int width, byte[] tiles, float[] runner, float[] en
     public static final int CARRYING_GOLD = 1;
     public static final int TRAPPED = 2;
     public static final int APPEARING = 4;
+    /** 3d: not in the slice of the runner */
+    public static final int OTHER_SLICE = 8;
+
+    /** tile code, 3d: gold in another slice than the runner */
+    public static final byte GOLD_OTHER_SLICE = 32;
 
     public static final MinimapPayload CLEAR = new MinimapPayload(0, new byte[0], new float[2], new float[0], new byte[0]);
 

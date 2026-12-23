@@ -55,6 +55,9 @@ public final class ModContent {
     /** 3rd plane, foreground: an invisible wall (empty model), still a solid block */
     public static final Block SCREEN = new TransparentBlock(board("screen").sound(BlockSoundSets.GLASS).noOcclusion()
             .isRedstoneConductor((s, l, p) -> false).isSuffocating((s, l, p) -> false).isViewBlocking((s, l, p, a) -> false));
+    /** 3d: the visible glass box around the stage */
+    public static final Block GLASS = new TransparentBlock(board("glass").sound(BlockSoundSets.GLASS).noOcclusion()
+            .isRedstoneConductor((s, l, p) -> false).isSuffocating((s, l, p) -> false).isViewBlocking((s, l, p, a) -> false));
     /** diggable */
     public static final Block BRICK = new Block(board("brick").mapColor(MapColor.COLOR_RED).sound(BlockSoundSets.STONE));
     /** not diggable */
@@ -83,6 +86,7 @@ public final class ModContent {
     static void register() {
         Registry.register(BuiltInRegistries.BLOCK, id("frame"), FRAME);
         Registry.register(BuiltInRegistries.BLOCK, id("screen"), SCREEN);
+        Registry.register(BuiltInRegistries.BLOCK, id("glass"), GLASS);
         Registry.register(BuiltInRegistries.BLOCK, id("brick"), BRICK);
         Registry.register(BuiltInRegistries.BLOCK, id("solid"), SOLID);
         Registry.register(BuiltInRegistries.BLOCK, id("trap"), TRAP);

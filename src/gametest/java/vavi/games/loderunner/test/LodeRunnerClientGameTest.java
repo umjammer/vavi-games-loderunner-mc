@@ -170,7 +170,138 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
             sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
             context.waitTicks(5);
 
+            test3d(context, sp, control);
+
             System.err.println("[loderunner-test] ok");
         }
+    }
+
+    private static <T> T onGame(TestSingleplayerContext sp, BlockPos control, java.util.function.Function<Game, T> f) {
+        return sp.getServer().computeOnServer(server -> f.apply(GameManager.get(server).get(server.overworld(), control)));
+    }
+
+    /** footsteps heard by the client */
+    private static final java.util.concurrent.atomic.AtomicInteger STEPS = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** distance of the farthest footstep heard */
+    private static volatile double farthestStep;
+
+    /** 3d mode, enemy characters, optional mini map, footsteps */
+    private void test3d(ClientGameTestContext context, TestSingleplayerContext sp, BlockPos control) {
+        String cmd = String.format("loderunner %d %d %d ", control.getX(), control.getY(), control.getZ());
+
+        // the geometry in all directions
+        for (net.minecraft.core.Direction f : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var g = new vavi.games.loderunner.game.BoardGeometry(control, f, 26, 8);
+            for (int z = 0; z < 8; z++) {
+                check(BlockPos.containing(g.feet(3.5, 5.5, z + 0.5)).equals(g.cell(3, 5, z)), "feet are not in the cell: " + f + " " + z);
+                check(g.contains(g.cell(3, 5, z)), "cell is not in the board: " + f + " " + z);
+            }
+        }
+
+        sp.getServer().runCommand("gamemode survival @a");
+        sp.getServer().runCommand("difficulty normal");
+        sp.getServer().runCommand("item replace entity @a weapon.mainhand with loderunner:controller");
+        context.runOnClient(mc -> mc.getSoundManager().addListener((sound, set, range, muted) -> {
+            if (sound.getIdentifier().getPath().endsWith(".step") && sound.getSource() == net.minecraft.sounds.SoundSource.HOSTILE) {
+                STEPS.incrementAndGet();
+                double d = mc.player.position().distanceTo(new net.minecraft.world.phys.Vec3(sound.getX(), sound.getY(), sound.getZ()));
+                farthestStep = Math.max(farthestStep, d);
+            }
+        }));
+
+        // looking down on the box
+        sp.getServer().runCommand(cmd + "mode remote");
+        sp.getServer().runCommand(cmd + "pack basic");
+        sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 180 12", control.getX() + 0.5, control.getY() + 7, control.getZ() + 13.5));
+        for (int depth : new int[] {4, 8}) {
+            sp.getServer().runCommand(cmd + "3d " + depth);
+            context.waitTicks(10);
+            sp.getConnection().waitForChunksRender();
+            context.takeScreenshot(TestScreenshotOptions.of("10_3d_" + depth));
+            check(onGame(sp, control, g -> g.engine().depth()) == depth, "engine depth");
+            check(onGame(sp, control, g -> g.level().getBlockState(g.geometry().pos(0, 0, 0)).is(ModContent.GLASS)
+                    && g.level().getBlockState(g.geometry().cell(0, 15, depth - 1)).is(ModContent.SOLID)), "no glass box: " + depth);
+        }
+        sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 215 25", control.getX() - 14.5, control.getY() + 20, control.getZ() + 6.5));
+        sp.getServer().runCommand(String.format("setblock %d %d %d minecraft:stone", control.getX() - 15, control.getY() + 19, control.getZ() + 6));
+        context.waitTicks(10);
+        context.takeScreenshot(TestScreenshotOptions.of("11_3d_above"));
+
+        // 3d is fpv only
+        check(onGame(sp, control, g -> g.settings().mode) == GameSettings.Mode.FPV, "3d did not switch to fpv");
+        try {
+            sp.getServer().runCommand(cmd + "mode remote");
+        } catch (RuntimeException | AssertionError e) {
+            System.err.println("[loderunner-test] refused: " + e.getMessage());
+        }
+        check(onGame(sp, control, g -> g.settings().mode) == GameSettings.Mode.FPV, "remote is possible in 3d");
+
+        sp.getServer().runCommand(cmd + "3d off");
+        sp.getServer().runCommand(cmd + "mode remote");
+        check(onGame(sp, control, g -> g.settings().mode) == GameSettings.Mode.REMOTE, "no remote in 2d");
+        sp.getServer().runCommand(cmd + "pack test");
+        context.waitTicks(5);
+
+        // each enemy character, footsteps
+        // near the enemy, sounds are sent within 16 blocks only
+        sp.getServer().runCommand(String.format("tp @a %.1f %d %.1f 180 0", control.getX() + 6.5, control.getY(), control.getZ() + 3.5));
+        for (vavi.games.loderunner.game.EnemyType type : vavi.games.loderunner.game.EnemyType.values()) {
+            sp.getServer().runCommand(cmd + "enemy " + type.id());
+            context.waitTicks(5);
+            sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).start(server.getPlayerList().getPlayers().get(0)));
+            context.waitTicks(5);
+            STEPS.set(0);
+            context.getInput().holdKeyFor(o -> o.keyRight, 5);
+            context.waitTicks(40);
+            context.takeScreenshot(TestScreenshotOptions.of("13_enemy_" + type.id()));
+            int count = onGame(sp, control, g -> g.level().getEntities(type.entity, e -> e.entityTags().contains(Game.ENTITY_TAG)).size());
+            check(count == 1, type + ": " + count);
+            check(onGame(sp, control, g -> g.level().getEntities(type.entity, e -> e.entityTags().contains(Game.ENTITY_TAG) && e.isOnFire()).isEmpty()), type + " burns");
+            System.err.println("[loderunner-test] " + type + " footsteps: " + STEPS.get());
+            check(STEPS.get() > 0, type + ": no footsteps");
+            sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
+        }
+
+        // fpv: looking away from the viewer (north), forward and dig in depth, the mini map can be switched while playing
+        farthestStep = 0;
+        sp.getServer().runCommand(cmd + "3d 8"); // switches to fpv
+        context.waitTicks(5);
+        sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).start(server.getPlayerList().getPlayers().get(0)));
+        context.waitTicks(5);
+        context.getInput().lookAt(180, 20);
+        context.waitTicks(5);
+        int d0 = onGame(sp, control, g -> g.engine().runnerZ());
+        context.getInput().holdKeyFor(o -> o.keyUp, 6);
+        context.waitTicks(2);
+        int d1 = onGame(sp, control, g -> g.engine().runnerZ());
+        check(d1 > d0, "3d fpv runner did not move away: " + d0 + " -> " + d1);
+        context.getInput().holdKeyFor(o -> o.keyAttack, 14);
+        context.waitTicks(3);
+        context.takeScreenshot(TestScreenshotOptions.of("14_3d_fpv_dug"));
+        check(onGame(sp, control, g -> g.level().getBlockState(g.geometry().cell(g.engine().runnerX(), g.engine().runnerY() + 1, g.engine().runnerZ() + 1)).isAir()),
+                "3d fpv: no hole in depth");
+        context.getInput().lookAt(-90, 10);
+        context.waitTicks(3);
+        context.takeScreenshot(TestScreenshotOptions.of("15_3d_fpv_minimap"));
+        // daylight through the glass roof
+        check(onGame(sp, control, g -> g.level().getEntities(net.minecraft.world.entity.EntityTypes.ZOMBIE,
+                e -> e.entityTags().contains(Game.ENTITY_TAG) && !e.isOnFire()).size()) == 1, "zombie burns in 3d");
+        System.err.println("[loderunner-test] farthest footstep in fpv: " + farthestStep);
+        check(farthestStep > 16, "fpv: far footsteps are not heard: " + farthestStep);
+        sp.getServer().runCommand(cmd + "minimap off");
+        context.waitTicks(3);
+        check(onGame(sp, control, g -> g.isRunning() && !g.settings().minimap), "mini map not switched off while playing");
+        context.takeScreenshot(TestScreenshotOptions.of("16_3d_fpv_no_minimap"));
+        sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
+
+        // back to 2d, nothing of the box is left
+        sp.getServer().runCommand(cmd + "3d off");
+        context.waitTicks(5);
+        check(onGame(sp, control, g -> {
+            var box = new vavi.games.loderunner.game.BoardGeometry(control, g.facing(), 26, 8);
+            return g.level().getBlockState(box.cell(3, 15, 7)).isAir() && g.level().getBlockState(box.pos(3, 3, 0)).isAir()
+                    && g.level().getBlockState(g.geometry().pos(3, 3, 0)).is(ModContent.FRAME);
+        }), "3d box not removed");
     }
 }

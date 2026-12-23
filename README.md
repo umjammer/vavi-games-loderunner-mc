@@ -23,18 +23,23 @@ the game engine is a headless port of [vavi-games-loderunner](../vavi-games-lode
 | trap        | bricks you fall through                                 |
 | gold        | gold bar (gold block texture)                           |
 | runner      | mannequin with an iron pickaxe (remote) / you (fpv)     |
-| enemy       | pillager                                                |
+| enemy       | pillager, creeper or zombie                             |
 | status      | boss bar (level, score, men, gold)                      |
 
 the board has 3 planes: black background, the level, glass foreground.
 sizes: 26x16 (PC-8801/9801) or 28x16 (Apple II).
+
+**3d mode**: the level is extruded to 4 or 8 planes in a glass box. the runner and the enemies walk in depth too,
+bricks can be dug in depth, and gold and enemies are spread over the planes. every plane has the same terrain,
+so a level that can be solved in 2d can be solved in 3d. 3d is fpv only.
+
 all board blocks are unbreakable, the engine owns them.
 
 ## usage
 
  1. get `Lode Runner Control Block` and `Lode Runner Controller` (creative tab: functional blocks)
- 2. place the control block. **the board (≈30 x 18 blocks) is built right behind it and overwrites the terrain there**
- 3. right click the control block → menu in the chat (clickable): start / stop / size / mode / level / pack / speed / remove
+ 2. place the control block. **the board (≈30 x 18 blocks) is built right behind it and overwrites the terrain there** (3d: 3 or 7 blocks deeper)
+ 3. right click the control block → menu in the chat (clickable): start / stop / 3d / size / mode / enemy / minimap / level / pack / speed / remove
     * sneak + right click starts immediately
  4. modes
     * **remote**: stand in front of the board, hold the controller in the main hand
@@ -42,6 +47,7 @@ all board blocks are unbreakable, the engine owns them.
     * **fpv**: you become the runner (half size, inside the board)
       * W / S / A / D: move along the direction you look, jump / sneak: up / down
       * attack: dig the side you are looking at, use: dig the other side
+      * the mini map can be switched off. in 3d, gold and enemies in other planes are darker
  5. break the control block (or `[Remove]`) to remove the board
 
 ### command
@@ -55,6 +61,9 @@ all board blocks are unbreakable, the engine owns them.
 /loderunner <x y z> pack <name>
 /loderunner <x y z> speed <ms per frame, original: 40>
 /loderunner <x y z> enemy <0-6>
+/loderunner <x y z> enemy pillager|creeper|zombie
+/loderunner <x y z> 3d off|4|8          # 4, 8: switches to fpv
+/loderunner <x y z> minimap on|off      # also while playing
 /loderunner list                # boards in this dimension, nearest first, click one for its menu
 /loderunner nearest <...>       # the nearest board instead of <x y z>, e.g. /loderunner nearest start
 ```
