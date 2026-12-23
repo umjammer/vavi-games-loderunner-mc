@@ -78,8 +78,10 @@ public final class LodeRunnerCommand {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("loderunner")
                 .then(Commands.literal("packs").executes(ctx -> {
-                    LevelPacks.list().forEach((name, count) ->
-                            ctx.getSource().sendSuccess(() -> Component.literal(name + ": " + count + " levels"), false));
+                    for (int d : GameSettings.DEPTHS) {
+                        LevelPacks.list(d).forEach((name, count) -> ctx.getSource().sendSuccess(() ->
+                                Component.literal((d == 1 ? "2d " : "3d (" + d + ") ") + name + ": " + count + " levels"), false));
+                    }
                     ctx.getSource().sendSuccess(() -> Component.literal("user packs: " + LevelPacks.userDir()), false);
                     return 1;
                 }))
@@ -100,6 +102,11 @@ public final class LodeRunnerCommand {
             depth.then(Commands.literal(d == 1 ? "off" : String.valueOf(d)).executes(ctx -> setting(ctx, t, s -> {
                 s.depth = d;
                 s.normalize();
+                // 2d and 3d have their own levels
+                s.startLevel = 1;
+                if (LevelPacks.list(d).getOrDefault(s.pack, 0) == 0) {
+                    s.pack = LevelPacks.DEFAULT_PACK;
+                }
             })));
         }
         return parent
@@ -128,7 +135,8 @@ public final class LodeRunnerCommand {
                 .then(Commands.literal("level").then(Commands.argument("level", IntegerArgument.integer(1, 999))
                         .executes(ctx -> setting(ctx, t, s -> s.startLevel = IntegerArgument.getInteger(ctx, "level")))))
                 .then(Commands.literal("pack").then(Commands.argument("pack", StringArgument.string())
-                        .suggests(SuggestionProviders.serverOnly((server, c, b) -> SuggestionContext.suggest(LevelPacks.list().keySet(), b)))
+                        .suggests(SuggestionProviders.serverOnly((server, c, b) -> SuggestionContext.suggest(java.util.stream.IntStream.of(GameSettings.DEPTHS)
+                                .boxed().flatMap(d -> LevelPacks.list(d).keySet().stream()).distinct().toList(), b)))
                         .executes(ctx -> setting(ctx, t, s -> {
                             s.pack = StringArgument.getString(ctx, "pack");
                             s.startLevel = 1;

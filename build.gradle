@@ -100,6 +100,6 @@ tasks.register('checkLevels', JavaExec) {
 	description = 'checks that every gold can be taken and the level can be finished'
 	classpath = sourceSets.main.runtimeClasspath
 	mainClass = 'vavi.games.loderunner.engine.LevelChecker'
-	args((project.findProperty('levels') ?: 'basic').toString().split(','))
+	args((project.findProperty('levels') ?: 'basic,basic.3d').toString().split(','))
 }
 check.dependsOn checkLevels

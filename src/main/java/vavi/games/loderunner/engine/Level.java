@@ -18,7 +18,7 @@ import java.util.List;
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
  * @version 0.00 2026-11-23 nsano initial version <br>
  */
-public final class Level {
+public final class Level implements Stage {
 
     public static final int HEIGHT = 16;
 
@@ -33,8 +33,32 @@ public final class Level {
         this.tiles = tiles;
     }
 
+    @Override
     public String name() {
         return name;
+    }
+
+    @Override
+    public int depth() {
+        return 1;
+    }
+
+    @Override
+    public int goldCount() {
+        int count = 0;
+        for (byte[] column : tiles) {
+            for (byte b : column) {
+                if (b == Tile.GOLD) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    @Override
+    public GameEngine newEngine(int width, int seed, int timingOfs) {
+        return new Engine(this, width, seed, timingOfs);
     }
 
     public int width() {

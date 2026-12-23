@@ -19,8 +19,8 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import net.fabricmc.loader.api.FabricLoader;
-import vavi.games.loderunner.engine.Level;
 import vavi.games.loderunner.engine.LevelLoader;
+import vavi.games.loderunner.engine.Stage;
 
 import static vavi.games.loderunner.LodeRunnerMod.LOGGER;
 
@@ -31,6 +31,8 @@ import static vavi.games.loderunner.LodeRunnerMod.LOGGER;
  * <li>built-in: {@code data/loderunner/levels/*.txt} in the mod jar</li>
  * <li>user: {@code config/loderunner/*.txt} (text format) and {@code config/loderunner/*.mpf}
  *     (vavi-games-loderunner binary format), the file name without extension is the pack name</li>
+ * <li>3d: the same places, {@code *.3d}. 2d and 3d packs are separate lists, a 3d pack can have levels of both depths,
+ *     only the levels of the board depth are used</li>
  * </ul>
  *
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
@@ -54,17 +56,24 @@ public final class LevelPacks {
         return dir;
     }
 
-    /** pack name → level count, re-scanned every call so dropped in files are picked up */
-    public static Map<String, Integer> list() {
+    /**
+     * pack name → level count, re-scanned every call so dropped in files are picked up
+     *
+     * @param depth board depth, 1: 2d packs
+     */
+    public static Map<String, Integer> list(int depth) {
         Map<String, Integer> packs = new TreeMap<>();
         for (String name : BUILTIN) {
-            packs.put(name, load(name).size());
+            packs.put(name, load(name, depth).size());
         }
         try (Stream<Path> files = Files.list(userDir())) {
             files.forEach(p -> {
-                String name = baseName(p);
+                String name = baseName(p, depth);
                 if (name != null) {
-                    packs.put(name, load(name).size());
+                    int count = load(name, depth).size();
+                    if (count > 0 || depth == 1) {
+                        packs.put(name, count);
+                    }
                 }
             });
         } catch (IOException e) {
@@ -73,46 +82,58 @@ public final class LevelPacks {
         return packs;
     }
 
-    private static String baseName(Path p) {
+    private static String baseName(Path p, int depth) {
         String f = p.getFileName().toString();
-        String lower = f.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".txt") || lower.endsWith(".mpf")) {
-            return f.substring(0, f.length() - 4);
+        for (String suffix : depth > 1 ? List.of(".3d") : List.of(".txt", ".mpf")) {
+            if (f.toLowerCase(Locale.ROOT).endsWith(suffix)) {
+                return f.substring(0, f.length() - suffix.length());
+            }
         }
         return null;
     }
 
-    /** @return levels, empty if not found */
-    public static List<Level> load(String name) {
+    private interface Reader {
+        List<? extends Stage> read(InputStream is, String name) throws IOException;
+    }
+
+    /**
+     * @param depth board depth, 1: 2d
+     * @return levels, empty if not found
+     */
+    public static List<? extends Stage> load(String name, int depth) {
         try {
-            Path txt = userDir().resolve(name + ".txt");
-            if (Files.isRegularFile(txt)) {
-                try (InputStream is = Files.newInputStream(txt)) {
-                    return LevelLoader.readText(is, name);
-                }
+            if (depth > 1) {
+                return read(name, ".3d", LevelLoader::read3d).stream().filter(l -> l.depth() == depth).toList();
             }
-            Path mpf = userDir().resolve(name + ".mpf");
-            if (Files.isRegularFile(mpf)) {
-                try (InputStream is = Files.newInputStream(mpf)) {
-                    return LevelLoader.readMpf(is, name);
-                }
-            }
-            if (BUILTIN.contains(name)) {
-                try (InputStream is = LevelPacks.class.getResourceAsStream("/data/loderunner/levels/" + name + ".txt")) {
-                    if (is != null) {
-                        return LevelLoader.readText(is, name);
-                    }
-                }
-            }
+            List<? extends Stage> levels = read(name, ".txt", LevelLoader::readText);
+            return levels.isEmpty() ? read(name, ".mpf", LevelLoader::readMpf) : levels;
         } catch (IOException e) {
             LOGGER.warn("cannot load level pack: " + name, e);
         }
         return Collections.emptyList();
     }
 
+    /** the user file, otherwise the built-in one */
+    private static List<? extends Stage> read(String name, String suffix, Reader reader) throws IOException {
+        Path file = userDir().resolve(name + suffix);
+        if (Files.isRegularFile(file)) {
+            try (InputStream is = Files.newInputStream(file)) {
+                return reader.read(is, name);
+            }
+        }
+        if (BUILTIN.contains(name)) {
+            try (InputStream is = LevelPacks.class.getResourceAsStream("/data/loderunner/levels/" + name + suffix)) {
+                if (is != null) {
+                    return reader.read(is, name);
+                }
+            }
+        }
+        return Collections.emptyList();
+    }
+
     /** @return the next pack name (cyclic) */
-    public static String next(String current) {
-        List<String> names = new ArrayList<>(list().keySet());
+    public static String next(String current, int depth) {
+        List<String> names = new ArrayList<>(list(depth).keySet());
         int i = names.indexOf(current);
         return names.get((i + 1) % names.size());
     }

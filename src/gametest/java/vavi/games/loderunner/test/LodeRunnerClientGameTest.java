@@ -186,6 +186,18 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
     /** distance of the farthest footstep heard */
     private static volatile double farthestStep;
 
+    /** a real 3d map, not a 2d one repeated in depth */
+    private static boolean differs(Game g, int depth) {
+        for (int x = 0; x < 26; x++) {
+            for (int y = 0; y < 16; y++) {
+                if (!g.level().getBlockState(g.geometry().cell(x, y, 0)).equals(g.level().getBlockState(g.geometry().cell(x, y, depth / 2)))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** 3d mode, enemy characters, optional mini map, footsteps */
     private void test3d(ClientGameTestContext context, TestSingleplayerContext sp, BlockPos control) {
         String cmd = String.format("loderunner %d %d %d ", control.getX(), control.getY(), control.getZ());
@@ -219,7 +231,8 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
             context.waitTicks(10);
             sp.getConnection().waitForChunksRender();
             context.takeScreenshot(TestScreenshotOptions.of("10_3d_" + depth));
-            check(onGame(sp, control, g -> g.engine().depth()) == depth, "engine depth");
+            check(onGame(sp, control, g -> g.engine() instanceof vavi.games.loderunner.engine.Engine3d e && e.depth() == depth), "engine depth");
+            check(onGame(sp, control, g -> differs(g, depth)), "all planes are the same: " + depth);
             check(onGame(sp, control, g -> g.level().getBlockState(g.geometry().pos(0, 0, 0)).is(ModContent.GLASS)
                     && g.level().getBlockState(g.geometry().cell(0, 15, depth - 1)).is(ModContent.SOLID)), "no glass box: " + depth);
         }
@@ -265,7 +278,16 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
 
         // fpv: looking away from the viewer (north), forward and dig in depth, the mini map can be switched while playing
         farthestStep = 0;
+        try {
+            String empty = "..........................\n";
+            java.nio.file.Files.writeString(vavi.games.loderunner.game.LevelPacks.userDir().resolve("test.3d"),
+                    "; Test\n: 13\n" + empty.repeat(3) + ".&.......................\n" + "...$..................0...\n" + empty.repeat(3)
+                    + ": 14\n" + "##########################\n".repeat(8) + ": 15\n" + "@@@@@@@@@@@@@@@@@@@@@@@@@@\n".repeat(8));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
         sp.getServer().runCommand(cmd + "3d 8"); // switches to fpv
+        sp.getServer().runCommand(cmd + "pack test");
         context.waitTicks(5);
         sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).start(server.getPlayerList().getPlayers().get(0)));
         context.waitTicks(5);
@@ -294,6 +316,22 @@ public class LodeRunnerClientGameTest implements FabricClientGameTest {
         check(onGame(sp, control, g -> g.isRunning() && !g.settings().minimap), "mini map not switched off while playing");
         context.takeScreenshot(TestScreenshotOptions.of("16_3d_fpv_no_minimap"));
         sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
+
+        // walking around in the built-in levels
+        sp.getServer().runCommand(cmd + "minimap on");
+        sp.getServer().runCommand(cmd + "pack basic");
+        for (int n = 1; n <= 5; n++) {
+            sp.getServer().runCommand(cmd + "level " + n);
+            context.waitTicks(3);
+            context.runOnClient(mc -> mc.gui.hud.getChat().clearMessages(false));
+            sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).start(server.getPlayerList().getPlayers().get(0)));
+            context.waitTicks(3);
+            context.getInput().lookAt(n == 5 ? -90 : n == 4 ? -60 : -120, -10);
+            context.waitTicks(5);
+            sp.getConnection().waitForChunksRender();
+            context.takeScreenshot(TestScreenshotOptions.of("20_level3d_" + n));
+            sp.getServer().runOnServer(server -> GameManager.get(server).get(server.overworld(), control).stop());
+        }
 
         // back to 2d, nothing of the box is left
         sp.getServer().runCommand(cmd + "3d off");

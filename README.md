@@ -29,9 +29,9 @@ the game engine is a headless port of [vavi-games-loderunner](../vavi-games-lode
 the board has 3 planes: black background, the level, glass foreground.
 sizes: 26x16 (PC-8801/9801) or 28x16 (Apple II).
 
-**3d mode**: the level is extruded to 4 or 8 planes in a glass box. the runner and the enemies walk in depth too,
-bricks can be dug in depth, and gold and enemies are spread over the planes. every plane has the same terrain,
-so a level that can be solved in 2d can be solved in 3d. 3d is fpv only.
+**3d mode**: real 3d maps, 4 or 8 blocks deep, in a glass box: rooms, towers, terraces, and bridges and bars in both
+directions. it has its own levels, its own engine and enemies which find their way in 3d. you walk and dig in four directions.
+3d is fpv only.
 
 all board blocks are unbreakable, the engine owns them.
 
@@ -47,7 +47,7 @@ all board blocks are unbreakable, the engine owns them.
     * **fpv**: you become the runner (half size, inside the board)
       * W / S / A / D: move along the direction you look, jump / sneak: up / down
       * attack: dig the side you are looking at, use: dig the other side
-      * the mini map can be switched off. in 3d, gold and enemies in other planes are darker
+      * the mini map can be switched off. in 3d there is also a floor plan of the floor you are on
  5. break the control block (or `[Remove]`) to remove the board
 
 ### command
@@ -79,6 +79,13 @@ all board blocks are unbreakable, the engine owns them.
      'S' escape ladder  '$' gold  '0' enemy  '&' runner
      ```
  * a level narrower than the board is centered
+ * 3d packs: `*.3d`, floor plans seen from above with the same characters (and `.` for space). built-in: 5 levels for each depth
+   ```
+   ; name
+   : 14             the height of the plan, 0 top ~ 15 bottom. several heights: `: 12 13 14`
+   ..&....$..       4 or 8 lines, the last line is the front side
+   ```
+   heights without a plan are empty, put a floor (`@`) at 15
 
 ## development
 
@@ -87,7 +94,7 @@ all board blocks are unbreakable, the engine owns them.
 ./gradlew runClient
 ./gradlew runClientGameTest    # automated in-game test, screenshots in build/run/clientGameTest/screenshots
 ./gradlew checkLevels          # static solvability check of the built-in levels (also run by `check`)
-./gradlew checkLevels -Plevels=config/loderunner/foo.txt,bar.mpf   # your own packs
+./gradlew checkLevels -Plevels=config/loderunner/foo.txt,bar.mpf,baz.3d   # your own packs
 ```
 
 ## TODO

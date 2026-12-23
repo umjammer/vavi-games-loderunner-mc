@@ -21,6 +21,7 @@ import java.util.List;
  * <li>text: 16 lines per level, levels are separated by lines starting with ';' (comment, the comment becomes the level name).
  *     characters: ' ' space, '#' brick, '@' block, 'H' ladder, '-' bar, 'X' trap, 'S' hidden ladder,
  *     '$' gold, '0' enemy, '&amp;' runner</li>
+ * <li>3d: floor plans, see {@link #read3d}</li>
  * <li>mpf: the binary format of vavi-games-loderunner (26x16, 512 bytes per level)</li>
  * </ul>
  *
@@ -72,6 +73,70 @@ public final class LevelLoader {
             }
         }
         return new Level(name, tiles);
+    }
+
+    /**
+     * 3d levels, the characters are the same as in the text format plus '.' space.
+     * <pre>
+     * ; name
+     * : 14             the height of the following plan (0 top ~ 15 bottom), several heights: ": 12 13 14"
+     * ......$...       a plan seen from above, 4 or 8 lines, the last line is the viewer side
+     * ...
+     * </pre>
+     * heights without a plan are empty. levels are separated by the ';' lines.
+     */
+    public static List<Level3d> read3d(InputStream is, String packName) throws IOException {
+        List<Level3d> levels = new ArrayList<>();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+        String name = packName;
+        java.util.Map<Integer, List<String>> plans = new java.util.TreeMap<>();
+        List<String> plan = null;
+        for (;;) {
+            String line = reader.readLine();
+            if (line == null || line.startsWith(";")) {
+                Level3d level = to3d(name, plans);
+                if (level != null) {
+                    levels.add(level);
+                }
+                if (line == null) {
+                    return levels;
+                }
+                name = line.substring(1).trim();
+                plans.clear();
+                plan = null;
+            } else if (line.startsWith(":")) {
+                plan = new ArrayList<>();
+                for (String y : line.substring(1).trim().split("[ ,]+")) {
+                    try {
+                        plans.put(Integer.parseInt(y), plan);
+                    } catch (NumberFormatException e) {
+                        throw new IOException(name + ": bad height: " + line);
+                    }
+                }
+            } else if (plan != null && !line.isEmpty()) {
+                plan.add(line);
+            }
+        }
+    }
+
+    /** @return null when it is not playable */
+    private static Level3d to3d(String name, java.util.Map<Integer, List<String>> plans) {
+        int depth = plans.values().stream().mapToInt(List::size).max().orElse(0);
+        int width = plans.values().stream().flatMap(List::stream).mapToInt(String::length).max().orElse(0);
+        if ((depth != 4 && depth != 8) || width > 28) {
+            return null;
+        }
+        byte[][][] tiles = new byte[Math.max(width, 26)][Level3d.HEIGHT][depth];
+        plans.forEach((y, plan) -> {
+            for (int row = 0; y >= 0 && y < Level3d.HEIGHT && row < plan.size(); row++) {
+                String s = plan.get(row);
+                for (int x = 0; x < s.length(); x++) {
+                    tiles[x][y][depth - 1 - row] = Tile.fromChar(s.charAt(x));
+                }
+            }
+        });
+        Level3d level = new Level3d(name, tiles);
+        return level.isPlayable() ? level : null;
     }
 
     /** mpf level size */

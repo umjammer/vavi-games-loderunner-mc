@@ -51,9 +51,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import vavi.games.loderunner.ModContent;
-import vavi.games.loderunner.engine.Engine;
 import vavi.games.loderunner.engine.EngineListener;
+import vavi.games.loderunner.engine.GameEngine;
 import vavi.games.loderunner.engine.Level;
+import vavi.games.loderunner.engine.Stage;
 import vavi.games.loderunner.engine.Tile;
 import vavi.games.loderunner.net.ControlPayload;
 import vavi.games.loderunner.net.InputPayload;
@@ -100,9 +101,9 @@ public final class Game implements EngineListener {
     private State state = State.IDLE;
     private int timer;
 
-    private List<Level> levels = List.of();
+    private List<? extends Stage> levels = List.of();
     private int levelIndex;
-    private Engine engine;
+    private GameEngine engine;
     private int seed;
     private int frameAcc;
 
@@ -148,7 +149,7 @@ public final class Game implements EngineListener {
     public boolean isRunning() { return state != State.IDLE; }
     public UUID controller() { return controller; }
     /** for tests and debugging */
-    public Engine engine() { return engine; }
+    public GameEngine engine() { return engine; }
 
     /** @return true if the pos is part of this board */
     public boolean isBoard(BlockPos p) {
@@ -166,7 +167,7 @@ public final class Game implements EngineListener {
         if (isRunning()) {
             return;
         }
-        levels = LevelPacks.load(settings.pack);
+        levels = LevelPacks.load(settings.pack, settings.depth);
         levelIndex = clampLevel(settings.startLevel - 1);
         buildBoard();
         loadLevel();
@@ -185,7 +186,7 @@ public final class Game implements EngineListener {
             other.stop();
         }
 
-        levels = LevelPacks.load(settings.pack);
+        levels = LevelPacks.load(settings.pack, settings.depth);
         if (levels.isEmpty()) {
             player.sendSystemMessage(Component.literal("[Lode Runner] no playable level in pack: " + settings.pack).withStyle(ChatFormatting.RED));
             return;
@@ -313,16 +314,61 @@ public final class Game implements EngineListener {
         };
     }
 
-    private BlockState stateOf(byte tile) {
+    private BlockState stateOf(byte tile, int x, int y, int z) {
         return switch (tile) {
             case Tile.BRICK -> ModContent.BRICK.defaultBlockState();
             case Tile.BLOCK -> ModContent.SOLID.defaultBlockState();
-            case Tile.LADDER -> ModContent.LADDER.defaultBlockState().setValue(LadderBlock.FACING, facing);
-            case Tile.BAR -> ModContent.BAR.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, facing);
+            case Tile.LADDER -> ModContent.LADDER.defaultBlockState().setValue(LadderBlock.FACING, ladderFacing(x, y, z));
+            case Tile.BAR -> ModContent.BAR.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, barFacing(x, y, z));
             case Tile.TRAP -> ModContent.TRAP.defaultBlockState();
             case Tile.GOLD -> ModContent.GOLD.defaultBlockState();
             default -> Blocks.AIR.defaultBlockState();
         };
+    }
+
+    private boolean isWall(int x, int y, int z) {
+        byte b = engine.fg(x, y, z);
+        return b == Tile.BRICK || b == Tile.BLOCK;
+    }
+
+    /** 3d: the whole ladder leans against the side with the most walls, toward the viewer if there is none */
+    private Direction ladderFacing(int x, int y, int z) {
+        if (!settings.is3d()) {
+            return facing;
+        }
+        int top = y;
+        while (isLadder(x, top - 1, z)) {
+            top--;
+        }
+        Direction right = geometry().right();
+        // the wall is behind, in the opposite direction of the facing
+        int[] walls = new int[4];
+        for (int i = top; isLadder(x, i, z); i++) {
+            walls[0] += isWall(x, i, z + 1) ? 1 : 0;
+            walls[1] += isWall(x - 1, i, z) ? 1 : 0;
+            walls[2] += isWall(x + 1, i, z) ? 1 : 0;
+            walls[3] += isWall(x, i, z - 1) ? 1 : 0;
+        }
+        Direction[] facings = {facing, right, right.getOpposite(), facing.getOpposite()};
+        int best = 0;
+        for (int i = 1; i < 4; i++) {
+            if (walls[i] > walls[best]) {
+                best = i;
+            }
+        }
+        return facings[best];
+    }
+
+    private boolean isLadder(int x, int y, int z) {
+        byte b = engine.fg(x, y, z);
+        return b == Tile.LADDER || b == Tile.HIDDEN_LADDER;
+    }
+
+    /** 3d: a bar in depth is seen from the side */
+    private Direction barFacing(int x, int y, int z) {
+        boolean inDepth = engine.fg(x, y, z - 1) == Tile.BAR || engine.fg(x, y, z + 1) == Tile.BAR;
+        boolean across = engine.fg(x - 1, y, z) == Tile.BAR || engine.fg(x + 1, y, z) == Tile.BAR;
+        return settings.is3d() && inDepth && !across ? geometry().right() : facing;
     }
 
     private void syncBlocks() {
@@ -343,7 +389,7 @@ public final class Game implements EngineListener {
                 for (int z = 0; z < built.depth(); z++) {
                     byte v = visible(x, y, z);
                     if (shown[x][y][z] != v) {
-                        set(built.cell(x, y, z), stateOf(v));
+                        set(built.cell(x, y, z), stateOf(v, x, y, z));
                         shown[x][y][z] = v;
                     }
                 }
@@ -355,13 +401,13 @@ public final class Game implements EngineListener {
 
     private void loadLevel() {
         if (levels.isEmpty()) {
-            levels = LevelPacks.load(settings.pack);
+            levels = LevelPacks.load(settings.pack, settings.depth);
             if (levels.isEmpty()) {
                 return;
             }
         }
         levelIndex = clampLevel(levelIndex);
-        engine = new Engine(levels.get(levelIndex), geometry.width(), geometry.depth(), seed, settings.enemySpeed);
+        engine = levels.get(levelIndex).newEngine(geometry.width(), seed, settings.enemySpeed);
         engine.setListener(this);
         frameAcc = 0;
         level.destroyBlockProgress(breakerId, BlockPos.ZERO, -1);
@@ -773,10 +819,10 @@ public final class Game implements EngineListener {
                 while (frameAcc >= frameMillis && state == State.PLAYING) {
                     frameAcc -= frameMillis;
                     engine.setInput(input[0], input[1], input[2], input[3], input[4]);
-                    Engine.Result r = engine.frame();
-                    if (r == Engine.Result.DIED) {
+                    GameEngine.Result r = engine.frame();
+                    if (r == GameEngine.Result.DIED) {
                         died();
-                    } else if (r == Engine.Result.CLEARED) {
+                    } else if (r == GameEngine.Result.CLEARED) {
                         cleared();
                     }
                 }
@@ -833,6 +879,30 @@ public final class Game implements EngineListener {
 
     /** the tiles last sent to the fpv player, null: send them again */
     private byte[] minimapTiles;
+    private byte[] minimapPlan;
+
+    /** 3d: the floor the runner is on, seen from above */
+    private byte[] plan() {
+        int d = built.depth();
+        byte[] plan = new byte[built.width() * d];
+        int y = engine.runnerY();
+        for (int x = 0; x < built.width(); x++) {
+            for (int z = 0; z < d; z++) {
+                byte v = visible(x, y, z);
+                if (v == Tile.SPACE) {
+                    // a trap looks like a floor
+                    byte below = y + 1 < Level.HEIGHT ? visible(x, y + 1, z) : Tile.BLOCK;
+                    if (below == Tile.BRICK || below == Tile.BLOCK || below == Tile.TRAP) {
+                        v = MinimapPayload.PLAN_FLOOR;
+                    } else if (below == Tile.LADDER) {
+                        v = Tile.LADDER;
+                    }
+                }
+                plan[x * d + z] = v;
+            }
+        }
+        return plan;
+    }
 
     private void sendMinimap() {
         if (!(isRunning() && settings.mode == GameSettings.Mode.FPV) || built == null || engine == null) {
@@ -862,23 +932,26 @@ public final class Game implements EngineListener {
                 tiles[x * Level.HEIGHT + y] = v;
             }
         }
-        boolean changed = !java.util.Arrays.equals(tiles, minimapTiles);
+        byte[] plan = settings.is3d() ? plan() : new byte[0];
+        boolean changed = !java.util.Arrays.equals(tiles, minimapTiles) || !java.util.Arrays.equals(plan, minimapPlan);
         if (changed) {
             minimapTiles = tiles;
+            minimapPlan = plan;
         }
         int n = engine.enemyCount();
-        float[] enemies = new float[n * 2];
+        float[] enemies = new float[n * 3];
         byte[] flags = new byte[n];
         for (int i = 0; i < n; i++) {
-            enemies[i * 2] = (float) engine.enemyPosX(i);
-            enemies[i * 2 + 1] = (float) engine.enemyPosY(i);
+            enemies[i * 3] = (float) engine.enemyPosX(i);
+            enemies[i * 3 + 1] = (float) engine.enemyPosY(i);
+            enemies[i * 3 + 2] = (float) engine.enemyPosZ(i);
             flags[i] = (byte) ((engine.isEnemyCarryingGold(i) ? MinimapPayload.CARRYING_GOLD : 0)
                     | (engine.isEnemyTrapped(i) ? MinimapPayload.TRAPPED : 0)
                     | (engine.isEnemyAppearing(i) ? MinimapPayload.APPEARING : 0)
                     | (engine.enemyZ(i) != engine.runnerZ() ? MinimapPayload.OTHER_SLICE : 0));
         }
-        float[] runner = {(float) engine.runnerPosX(), (float) engine.runnerPosY()};
-        ServerPlayNetworking.send(p, new MinimapPayload(w, changed ? tiles : new byte[0], runner, enemies, flags));
+        float[] runner = {(float) engine.runnerPosX(), (float) engine.runnerPosY(), (float) engine.runnerPosZ()};
+        ServerPlayNetworking.send(p, new MinimapPayload(w, changed ? tiles : new byte[0], changed ? plan : new byte[0], runner, enemies, flags));
     }
 
     private void died() {
@@ -905,20 +978,8 @@ public final class Game implements EngineListener {
     // ---- status
 
     private void updateBossBar() {
-        int total = 0;
-        if (engine != null) {
-            // gold left / initial gold is unknown after pickups, use the level data
-            Level l = levels.isEmpty() ? null : levels.get(levelIndex);
-            if (l != null) {
-                for (int x = 0; x < l.width(); x++) {
-                    for (int y = 0; y < Level.HEIGHT; y++) {
-                        if (l.get(x, y) == Tile.GOLD) {
-                            total++;
-                        }
-                    }
-                }
-            }
-        }
+        // gold left / initial gold is unknown after pickups, use the level data
+        int total = engine == null || levels.isEmpty() ? 0 : levels.get(levelIndex).goldCount();
         int left = engine != null ? Math.max(0, engine.goldLeft()) : 0;
         bossBar.setName(Component.literal(String.format("LEVEL %03d   SCORE %07d   MEN %03d   GOLD %d", levelIndex + 1, score, men, left)));
         bossBar.setProgress(total == 0 ? 1 : Math.max(0, Math.min(1, (total - left) / (float) total)));
@@ -1057,7 +1118,7 @@ public final class Game implements EngineListener {
     }
 
     public void showMenu(ServerPlayer p) {
-        var packs = LevelPacks.list();
+        var packs = LevelPacks.list(settings.depth);
         int count = packs.getOrDefault(settings.pack, 0);
         p.sendSystemMessage(Component.literal("── Lode Runner ── ").withStyle(ChatFormatting.GOLD)
                 .append(Component.literal(isRunning() ? "playing" : "idle").withStyle(ChatFormatting.GRAY)));
@@ -1089,7 +1150,7 @@ public final class Game implements EngineListener {
         p.sendSystemMessage(Component.literal(" level ")
                 .append(button("-", "level " + Math.max(1, settings.startLevel - 1), "previous level", ChatFormatting.AQUA)).append(" ")
                 .append(button("+", "level " + Math.min(Math.max(1, count), settings.startLevel + 1), "next level", ChatFormatting.AQUA)).append("  pack ")
-                .append(button("Next", "pack " + LevelPacks.next(settings.pack), "next level pack, put *.txt / *.mpf in config/loderunner/", ChatFormatting.AQUA)).append("  speed ")
+                .append(button("Next", "pack " + LevelPacks.next(settings.pack, settings.depth), "next level pack, put *.txt / *.mpf / *.3d in config/loderunner/", ChatFormatting.AQUA)).append("  speed ")
                 .append(button("-", "speed " + Math.min(100, settings.frameMillis + 5), "slower", ChatFormatting.AQUA)).append(" ")
                 .append(button("+", "speed " + Math.max(10, settings.frameMillis - 5), "faster", ChatFormatting.AQUA)).append("  enemy speed ")
                 .append(button("-", "enemy " + Math.max(0, settings.enemySpeed - 1), "slower enemies", ChatFormatting.AQUA)).append(" ")
